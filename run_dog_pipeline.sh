@@ -3926,8 +3926,10 @@ KNOWN_VARIANTS = [
     # d1: splice site c.123+1G>A — recessive dilute
     dict(locus='D', chrom='chr25', pos=48403161, exp_ref='G', exp_alt='A',
          allele='d', inheritance='recessive', effect='MLPH c.123+1G>A splice site — dilute (blue/isabella)'),
-    dict(locus='D', chrom='chr25', pos=48431759, exp_ref=None, exp_alt=None,
-         allele='d', inheritance='recessive', effect='MLPH — dilute tagging SNP 2'),
+    # d2: c.705G>C (Chow Chow, Sloughi, Thai Ridgeback; Bauer et al. 2018). Labelled a
+    # "tagging SNP" until 2026-11-28; it is the causal d2 allele (catalogue cat137).
+    dict(locus='D', chrom='chr25', pos=48431759, exp_ref='G', exp_alt='C',
+         allele='d', inheritance='recessive', effect='MLPH c.705G>C (d2) — dilute'),
 
     # S locus: MITF (chr20) — piebald spotting
     dict(locus='S', chrom='chr20', pos=5711695, exp_ref=None, exp_alt=None,
@@ -3999,9 +4001,38 @@ LOCUS_INFO = {
               phenotype_contribution='Not detectable from short-read SNP data'),
 }
 
+# ── Rarer E, B and D alleles (2026-11-28) ─────────────────────────────────
+# The breed-specific alleles Wisdom Panel reports beside e1/bs/bd/bc/d1/d2. Each was
+# checked against canFam4 by translation and against its paper (MC1R minus strand,
+# c.1 = chr5:64187643; TYRP1 and MLPH plus strand). Called in call_extra_alleles().
+#   e2/e3 are recessive red and count with e1; b* count as brown copies; d3 counts as a
+#   dilute copy; eA, eH and EG are reported but do not change the predicted colour.
+# EG is p.Gly78Val = c.233G>T = chr5:64187411 (Dreger & Schmutz 2010); the Panel v3
+# catalogue entry cat410 sits 3 bp off at c.236 (codon 79), so it is NOT used here.
+EXTRA_ALLELES = [
+    dict(locus='E', name='e2', kind='snp', chrom='chr5', pos=64188072, ref='C', alt='G',
+         effect='MC1R c.-432G>C (e2) — recessive red; Australian Cattle Dog (Dürig et al. 2018)'),
+    dict(locus='E', name='e3', kind='del', chrom='chr5', pos=64186827, length=2,
+         effect='MC1R c.816_817delCT (e3) — recessive red; Siberian and Alaskan Husky (Dürig et al. 2018)'),
+    dict(locus='E', name='eA', kind='snp', chrom='chr5', pos=64186743, ref='G', alt='A',
+         effect='MC1R p.Arg301Cys (eA) — ancient red; spitz breeds, Huskies and village dogs'),
+    dict(locus='E', name='eH', kind='snp', chrom='chr5', pos=64187394, ref='C', alt='T',
+         effect='MC1R p.Asp84Asn (eH) — Cocker Spaniel type sable (Honkanen et al. 2024)'),
+    dict(locus='E', name='EG', kind='snp', chrom='chr5', pos=64187411, ref='C', alt='A',
+         effect='MC1R p.Gly78Val (EG) — grizzle/domino; Saluki, Afghan Hound (Dreger & Schmutz 2010)'),
+    dict(locus='B', name='basd', kind='snp', chrom='chr11', pos=33377856, ref='T', alt='G',
+         effect='TYRP1 p.Tyr185* (basd) — brown/liver; Australian Shepherd (Hrckova Turnova et al. 2017)'),
+    dict(locus='B', name='be', kind='snp', chrom='chr11', pos=33385234, ref='T', alt='G',
+         effect='TYRP1 p.Phe342Cys (be) — brown/liver; Lancashire Heeler (Wright et al. 2019)'),
+    dict(locus='B', name='bh', kind='snp', chrom='chr11', pos=33376321, ref='G', alt='A',
+         effect='TYRP1 p.Cys42Tyr (bh) — brown/liver; Siberian Husky (Van Buren et al. 2021)'),
+    dict(locus='D', name='d3', kind='ins', chrom='chr25', pos=48431713, length=1, window=10,
+         effect='MLPH c.667_668insC (d3) — dilute; Pumi, Mudi, Chihuahua, Shih Tzu, Pekingese (Van Buren et al. 2020)'),
+]
+
 # ── Batch BCF query ───────────────────────────────────────────────────────
 bed = tempfile.NamedTemporaryFile(mode='w', suffix='.bed', delete=False)
-for v in KNOWN_VARIANTS:
+for v in KNOWN_VARIANTS + [a for a in EXTRA_ALLELES if a['kind'] == 'snp']:
     bed.write(f"{v['chrom']}\t{v['pos']-1}\t{v['pos']}\n")
 bed.close()
 
@@ -4290,6 +4321,92 @@ def bs_bd_phase():
 
 BS_BD_PHASE = bs_bd_phase() if (BS_EVIDENCE['n_alt'] and BD_EVIDENCE['n_del']) else None
 
+def detect_insertion(chrom, pos, length, window):
+    """Reads carrying a `length`-bp insertion anywhere in pos..pos+window (1-based; a
+    homopolymer lets the aligner place it at either end of the run) vs reads that span
+    the window cleanly. Used for MLPH d3 (a C added to a run of eight)."""
+    try:
+        bam_fh = pysam.AlignmentFile(BAM, 'rb')
+    except Exception:
+        return None
+    n_ins = n_ref = 0
+    try:
+        for r in bam_fh.fetch(chrom, pos - 200, pos + window + 200):
+            if r.is_unmapped or r.mapping_quality < 20 or r.is_secondary or r.is_supplementary:
+                continue
+            p = r.reference_start + 1
+            hit = spans = False
+            for op, ln in r.cigartuples or []:
+                if op in (0, 7, 8):
+                    if p <= pos - 3 and p + ln - 1 >= pos + window + 3:
+                        spans = True
+                    p += ln
+                elif op == 1:
+                    if ln == length and pos <= p <= pos + window + 1:
+                        hit = True
+                elif op in (2, 3):
+                    p += ln
+            if hit: n_ins += 1
+            elif spans: n_ref += 1
+    except Exception:
+        return None
+    finally:
+        bam_fh.close()
+    return {'n_ins': n_ins, 'n_ref': n_ref}
+
+def extra_copies(n_alt, n_ref):
+    """Copies of a rare allele from reads. One variant read is never enough (with nine extra
+    sites a single error read would make a few percent of low-pass kits carriers), and the
+    variant must be at least a fifth of the reads (homopolymer slippage at d3)."""
+    tot = n_alt + n_ref
+    if n_alt >= 2 and n_alt >= 0.2 * tot:
+        if n_alt >= 3 and n_ref == 0:
+            return 2, ('high' if n_alt >= 5 else 'medium')
+        return 1, ('high' if n_alt >= 3 and n_ref >= 2 else 'medium')
+    if n_alt == 1:
+        # one variant read: an error or a carrier the depth cannot confirm
+        return (None, 'none') if n_ref <= 1 else (0, 'low')
+    if tot >= 3:
+        return 0, ('high' if tot >= 8 else 'medium')
+    if tot >= 1:
+        return 0, 'low'
+    return None, 'none'
+
+def call_extra_alleles():
+    """One call per EXTRA_ALLELES entry. Where the panel carries the site (eA, EG, be) at
+    GP >= 0.95 the imputed dosage is used, unless the reads show the variant (>= 2 reads:
+    imputation is blind to rare carriers) or rule it out with >= 8 reads. Elsewhere reads
+    only; with too few, not determined."""
+    out = []
+    for a in EXTRA_ALLELES:
+        if a['kind'] == 'snp':
+            c = bam_pileup(a['chrom'], a['pos'], min_reads=1) or {}
+            n_alt, n_ref = c.get(a['alt'], 0), c.get(a['ref'], 0)
+        elif a['kind'] == 'del':
+            ev = detect_deletion(a['chrom'], a['pos'], a['length']) or {'n_del': 0, 'n_ref': 0}
+            n_alt, n_ref = ev['n_del'], ev['n_ref']
+        else:
+            ev = detect_insertion(a['chrom'], a['pos'], a['length'], a['window']) or {'n_ins': 0, 'n_ref': 0}
+            n_alt, n_ref = ev['n_ins'], ev['n_ref']
+        copies, conf = extra_copies(n_alt, n_ref)
+        source = f'BAM reads ({n_alt} with the {a["name"]} variant / {n_ref} without)'
+        hit = bcf_hits.get((a['chrom'], a['pos'])) if a['kind'] == 'snp' else None
+        reads_decide = bool(copies) or (n_alt + n_ref >= 8 and n_alt == 0)
+        if not reads_decide and hit and hit['max_gp'] >= 0.95 and hit['ref'] == a['ref'] and hit['alt'] == a['alt']:
+            # (worded so the locus confidence cap, which keys on 'Dog10K imputed', leaves it alone)
+            copies, conf, source = hit['n_alt'], 'medium', f'imputed from the Dog10K panel (GP {hit["max_gp"]:.2f}; {n_alt + n_ref} reads)'
+        out.append(dict(locus=a['locus'], name=a['name'], chrom=a['chrom'], pos=a['pos'], effect=a['effect'],
+                        allele=a['name'], inheritance='recessive', extra=True,
+                        found=copies is not None, n_alt=copies, conf=conf, source=source,
+                        variant_reads=n_alt, reference_reads=n_ref))
+    return out
+
+EXTRA_CALLS = call_extra_alleles()
+print('extra alleles: ' + ', '.join(f"{c['name']}={c['n_alt'] if c['found'] else '?'}" for c in EXTRA_CALLS))
+B_EXTRA = [c for c in EXTRA_CALLS if c['locus'] == 'B' and c['found'] and c['n_alt']]
+# Listed with the locus's other variants in coat_color.json; d3 joins the D rule as a 'd' allele.
+variant_calls += [{**c, 'allele': 'd'} if c['locus'] == 'D' else c for c in EXTRA_CALLS]
+
 def call_locus(locus, calls):
     """Returns (allele1, allele2, confidence, interpretation)."""
 
@@ -4447,10 +4564,12 @@ def call_locus(locus, calls):
             return '?', '?', 'low', 'TYRP1 brown alleles not assessable at this sequencing depth'
         cis_sd = bool(BS_BD_PHASE and BS_BD_PHASE['both'] > 0
                       and BS_BD_PHASE['both'] >= BS_BD_PHASE['bs_only'] + BS_BD_PHASE['bd_only'])
+        # basd, be and bh (rare, breed-specific, >= 2 variant reads each) add brown copies.
+        n_extra = sum(c['n_alt'] for c in B_EXTRA)
         def count(dd):
             if cis_sd and dd['bs'] == 1 and dd['bd'] == 1:
-                return max(1, bc or 0)
-            return min(2, dd['bs'] + max(dd['bd'], bc or 0))
+                return min(2, max(1, bc or 0) + n_extra)
+            return min(2, dd['bs'] + max(dd['bd'], bc or 0) + n_extra)
         n, n_strict = count(d), count(strict)
         # Is the dog's other chromosome actually checked? Only if both read-only sites have reads.
         resolved = cov['bs'] >= 3 and cov['bd'] >= 3
@@ -4458,6 +4577,7 @@ def call_locus(locus, calls):
         names = [f"{k} ({rc[k]['source'][11:-1]})" for k in ('bs', 'bd') if k in rc]
         if bc:
             names.insert(0, f'bc p.Cys41Ser ({bc_how}, {bc} cop{"y" if bc == 1 else "ies"})')
+        names += [f"{c['name']} ({c['variant_reads']} variant / {c['reference_reads']} reference reads)" for c in B_EXTRA]
         found = ('Brown variants found: ' + '; '.join(names) + '.') if names else ''
         cis_note = (' bc and bd are counted as one brown chromosome copy when both are present — '
                     'bc rides on the bd chromosome in most dogs.') if bc and d['bd'] else ''
@@ -4468,7 +4588,7 @@ def call_locus(locus, calls):
                 conf = min([conf] + [c['conf'] for c in rb_used], key=lambda x: CONF_RANK[x])
             return a1, a2, conf, (interp + ' ' + found + cis_note).strip()
         if n_strict == 2:
-            hom = any(v == 2 for v in strict.values()) or bc == 2
+            hom = any(v == 2 for v in strict.values()) or bc == 2 or any(c['n_alt'] == 2 for c in B_EXTRA)
             return _cap('b', 'b', 'high' if hom else 'medium',
                 'Brown/liver eumelanin (b/b): both TYRP1 copies carry a brown allele — black pigment '
                 'becomes brown; nose and pads liver/brown.')
@@ -4492,10 +4612,14 @@ def call_locus(locus, calls):
 
     elif locus == 'D':
         d_by_pos = {c['pos']: c['n_alt'] for c in calls
-                    if c['locus'] == 'D' and c['allele'] == 'd'
+                    if c['locus'] == 'D' and c['allele'] == 'd' and not c.get('extra')
                     and c['found'] and c['n_alt'] is not None}
         if not d_by_pos:
             return '?', '?', 'low', 'MLPH dilute alleles not found in Dog10K panel'
+        # d3 (read directly) joins only once d1/d2 are known, so it can add a copy but never
+        # stand in for the main dilute alleles.
+        d_by_pos.update({c['pos']: c['n_alt'] for c in calls
+                         if c['locus'] == 'D' and c.get('extra') and c['found'] and c['n_alt'] is not None})
         any_hom = any(n == 2 for n in d_by_pos.values())
         n_het_sites = sum(1 for n in d_by_pos.values() if n == 1)
         if any_hom or n_het_sites >= 2:
@@ -4642,6 +4766,38 @@ for locus in ['E', 'K', 'A', 'B', 'D', 'M', 'H', 'S', 'W']:
             interp += (' Imputed at low certainty at this sequencing depth, so treat as provisional; '
                        "the dog's actual coat resolves this.")
     loci_gt[locus] = dict(allele1=a1, allele2=a2, confidence=conf, interpretation=interp)
+
+# ── Rarer E alleles ───────────────────────────────────────────────────────
+# e2 and e3 are recessive red like e1, so their copies add to the e copies of the p.306
+# call. eA, eH and EG are listed but leave the predicted colour alone: they show only on a
+# dog with no E or EM copy, and how they look depends on the K and A loci.
+E_EXTRA = [c for c in EXTRA_CALLS if c['locus'] == 'E' and c['found'] and c['n_alt']]
+if E_EXTRA:
+    g = loci_gt['E']
+    a1, a2 = g['allele1'], g['allele2']
+    red_extra = sum(c['n_alt'] for c in E_EXTRA if c['name'] in ('e2', 'e3'))
+    note = (' Also found: ' + '; '.join(f"{c['n_alt']} cop{'y' if c['n_alt'] == 1 else 'ies'} of {c['effect']} "
+                                         f"({c['variant_reads']} variant / {c['reference_reads']} reference reads)"
+                                         for c in E_EXTRA) + '.')
+    conf = min([g['confidence']] + [c['conf'] for c in E_EXTRA], key=lambda x: CONF_RANK[x])
+    if red_extra and [a1, a2].count('e') + red_extra >= 2:
+        a1, a2 = 'e', 'e'
+        interp = ('Recessive red (e/e): both MC1R copies carry a recessive-red allele — all coat pigment '
+                  'is phaeomelanin (cream/yellow/red).' + note)
+    elif red_extra:
+        known = [a for a in (a1, a2) if a not in ('?', 'e?', 'e')]
+        if known:
+            a1, a2 = max(known, key=lambda a: a == 'Em'), 'e'
+            interp = (f'Carrier for recessive red ({a1}/e): one MC1R copy carries a recessive-red allele and the other '
+                      'is functional — eumelanin coat is expressed.' + note)
+        else:
+            a1, a2, conf = '?', 'e', 'low'
+            interp = ('One MC1R copy carries a recessive-red allele; the other copy is not resolved at this depth, '
+                      'so the dog may be a carrier or cream/yellow/red. The dog\'s coat colour tells you.' + note)
+    else:
+        interp = (g['interpretation'] + note + ' These alleles show only on a dog with no E or EM copy, and how '
+                  'they look depends on the K and A loci.')
+    loci_gt['E'] = {**g, 'allele1': a1, 'allele2': a2, 'confidence': conf, 'interpretation': interp}
 
 # ── Cross-locus E locus validation ────────────────────────────────────────
 # When the E locus is unresolved ('e?' — both copies on the non-mask M264V
@@ -4836,7 +4992,7 @@ for locus in ['E', 'K', 'A', 'B', 'D', 'M', 'H', 'S', 'W']:
     g    = loci_gt[locus]
     obs  = []
     for vc in variant_calls:
-        if vc['locus'] != locus or not vc['found']: continue
+        if vc['locus'] != locus or not vc['found'] or vc.get('extra'): continue   # extras: own list below
         ov = {'pos': vc['pos'], 'source': vc['source'], 'effect': vc['effect']}
         if vc.get('n_alt') is not None:
             ov.update(gt=vc.get('gt',''), n_alt=vc['n_alt'],
@@ -4875,6 +5031,13 @@ for locus in ['E', 'K', 'A', 'B', 'D', 'M', 'H', 'S', 'W']:
                                         **({'bs_bd_phase': BS_BD_PHASE} if BS_BD_PHASE else {})}
         for c in B_READ_CALLS:
             obs.append({'pos': c['pos'], 'source': c['source'], 'effect': c['effect'], 'n_alt': c['n_alt']})
+    extra = [c for c in EXTRA_CALLS if c['locus'] == locus]
+    if extra:
+        # one row per rarer allele, called or not, for the "other variants tested" list in the app
+        locus_entry['extra_alleles'] = [
+            {'name': c['name'], 'pos': c['pos'], 'effect': c['effect'], 'copies': c['n_alt'],
+             'confidence': c['conf'], 'source': c['source'],
+             'variant_reads': c['variant_reads'], 'reference_reads': c['reference_reads']} for c in extra]
     loci_result[locus] = locus_entry
 
 coat = {
@@ -4911,20 +5074,6 @@ for locus, g in loci_gt.items():
 PYEOF
 
 fi # end stage 13
-
-if (( FROM_STAGE <= 13 && TO_STAGE >= 13 )); then
-# ── Stage 13b: single-gene physical traits (Embark-style Traits section) ───
-# Coat length/curl/furnishings/shedding, muzzle, bobtail, dewclaws, muscling,
-# eye colour, size genes, altitude, appetite. Imputed sites first, reads for
-# the rest (indels, insertions, copy-number events). analysis/traits/.
-log "=== Stage 13b: Single-gene traits ==="
-TRAIT_BAM="$OUT/markdup.bam"; [[ -s "$TRAIT_BAM" ]] || TRAIT_BAM="$OUT/sites.bam"
-if [[ -s "$REF_JSON/trait_catalog.json" && ( -s "$IMPUTED_BCF" || -s "$TRAIT_BAM" ) ]]; then
-    "$DATA_PYTHON" "$D/analysis/traits/trait_stage.py" "$REF_JSON/trait_catalog.json" "$PUB/traits_result.json" \
-        $( [[ -s "$IMPUTED_BCF" ]] && echo --bcf "$IMPUTED_BCF" ) $( [[ -s "$TRAIT_BAM" ]] && echo --bam "$TRAIT_BAM" ) \
-      || log "  WARNING: trait stage failed — traits_result.json not written"
-else log "  trait catalogue or inputs missing — traits skipped"; fi
-fi # end stage 13b
 
 if (( FROM_STAGE <= 13 && TO_STAGE >= 13 )); then
 # ── Stage 13b2: AMY2B (pancreatic amylase) copy number from read depth ───
@@ -4968,6 +5117,22 @@ if [[ "${PANEL_V3:-1}" == "1" ]]; then
     else log "  panel v3 model, catalogue, markdup.bam or omia_result.json missing — panel v3 skipped"; fi
 fi
 fi # end stage 13c
+
+if (( FROM_STAGE <= 13 && TO_STAGE >= 13 )); then
+# ── Stage 13b: single-gene physical traits (Embark-style Traits section) ───
+# Coat length/curl/furnishings/shedding, muzzle, bobtail, dewclaws, muscling,
+# eye colour, size genes, altitude, appetite, ear carriage. Imputed sites first, reads for
+# the rest (indels, insertions, copy-number events). analysis/traits/.
+# Runs after 13c: the leg-length (FGF4), hair-ridge and SGK3 cards take the dog's
+# Panel v3 call from omia_result.json so they match the Genetic Health report.
+log "=== Stage 13b: Single-gene traits ==="
+TRAIT_BAM="$OUT/markdup.bam"; [[ -s "$TRAIT_BAM" ]] || TRAIT_BAM="$OUT/sites.bam"
+if [[ -s "$REF_JSON/trait_catalog.json" && ( -s "$IMPUTED_BCF" || -s "$TRAIT_BAM" ) ]]; then
+    "$DATA_PYTHON" "$D/analysis/traits/trait_stage.py" "$REF_JSON/trait_catalog.json" "$PUB/traits_result.json" \
+        $( [[ -s "$IMPUTED_BCF" ]] && echo --bcf "$IMPUTED_BCF" ) $( [[ -s "$TRAIT_BAM" ]] && echo --bam "$TRAIT_BAM" ) $( [[ -s "$PUB/omia_result.json" ]] && echo --omia "$PUB/omia_result.json" ) \
+      || log "  WARNING: trait stage failed — traits_result.json not written"
+else log "  trait catalogue or inputs missing — traits skipped"; fi
+fi # end stage 13b
 
 # Stages 15-17 had no FROM_STAGE guard at all, so they ran on every resume
 # regardless of what was asked. TO_STAGE could not stop them either.

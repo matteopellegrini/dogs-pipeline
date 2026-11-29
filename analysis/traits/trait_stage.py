@@ -4,6 +4,7 @@ Stage 13b: single-gene physical traits -> traits_result.json (Embark-style
 "Traits" section: coat type, body features, body size genes, performance).
 
   trait_stage.py <trait_catalog.json> <out.json> --bcf <imputed.bcf> --bam <markdup.bam>
+                 [--omia <omia_result.json with Panel v3 calls>]
                  [--sex male|female]
 
 Genotyping engines (chosen per locus by its `type`):
@@ -14,6 +15,9 @@ Genotyping engines (chosen per locus by its `type`):
                       soft-clipped at it, vs reads spanning it cleanly.
   cnv_dup / cnv_del   mean depth over the event vs the flanks (BAM), copy-number
                       ratio -> 1.0 normal, ~1.5 het dup, ~0.5 het del, ~0 hom del.
+  panel_v3            the dog's Panel v3 call for catalogue `site_id`, read from
+                      omia_result.json (--omia), so a trait card and the health
+                      report never disagree (FGF4 retrogenes, hair ridge, SGK3).
 Each trait's interpretation is a rule in interpret() keyed by trait id, or, for
 catalogue-driven traits, the entry's own `rule` (recessive / dominant / additive)
 with alt_label, ref_label and pheno_alt2 / pheno_het / pheno_ref2; the catalogue
@@ -108,10 +112,34 @@ def cnv_ratio(bam, chrom, start, end, flank=None):
     return (inside / base if base > 0 else None), inside, base
 
 
+ZYGOSITY_N_ALT = {'ref/ref': 0, 'het': 1, 'ref/alt': 1, 'alt/ref': 1, 'alt/alt': 2}   # 'uncertain' -> no call
+
+
+def panel_v3_call(omia, site_id):
+    """The dog's Panel v3 genotype for one catalogue site. The per-dog result sits under the
+    dog's own key (the one dict holding 'zygosity')."""
+    v = (omia or {}).get(site_id)
+    if v is None:
+        return dict(n_alt=None, source='not in Panel v3 results', confidence='none', evidence={})
+    call = next((x for x in v.values() if isinstance(x, dict) and 'zygosity' in x), None)
+    n_alt = ZYGOSITY_N_ALT.get((call or {}).get('zygosity'))
+    if n_alt is None:
+        return dict(n_alt=None, source='Panel v3 (not determined)', confidence='none',
+                    evidence={'zygosity': (call or {}).get('zygosity')})
+    conf = call.get('call_confidence') or 'medium'
+    ev = {k: call[k] for k in ('zygosity', 'basis', 'site_reads', 'breakpoint_alt_reads', 'breakpoint_ref_reads',
+                               'depth_ratio', 'p_carrier') if k in call}
+    return dict(n_alt=n_alt, source=f"Panel v3 ({call.get('basis', 'call')})",
+                confidence=conf if conf in ('high', 'medium', 'low') else 'medium', evidence=ev)
+
+
 # ───────────────────────── per-locus call ─────────────────────────
-def call_locus(loc, bcf, bam):
+def call_locus(loc, bcf, bam, omia=None):
     """-> dict(n_alt, source, confidence, evidence) ; n_alt None = no call"""
-    t = loc.get('type', 'snp'); chrom = loc['chrom']; pos = int(loc.get('pos') or loc.get('start'))
+    t = loc.get('type', 'snp')
+    if t == 'panel_v3':
+        return panel_v3_call(omia, loc['site_id'])
+    chrom = loc['chrom']; pos = int(loc.get('pos') or loc.get('start'))
     if t in ('snp', 'del', 'ins') and len(loc.get('ref', '')) == 1 and len(loc.get('alt', '')) == 1 and t == 'snp':
         r = imputed_gt(bcf, chrom, pos, loc['ref'], loc['alt'])
         if r and r[1] is not None and r[1] >= MIN_GP:
@@ -239,6 +267,14 @@ def interpret(trait, calls, ctx):
         return rule_dominant(calls, 'A', 'G', 'Enhanced tolerance of low oxygen (high altitude)', 'Normal altitude tolerance')
     if tid == 'appetite':
         return rule_dominant(calls, 'D', 'N', 'Higher food motivation (POMC deletion) — prone to overeating and weight gain', 'Normal food motivation')
+    if tid == 'ear_carriage':
+        # Two independent drop-ear loci (Rudolph et al. 2025): count the DERIVED alleles, which are
+        # ALT at MSRB3 and REF at the HMGA2 SINE (the canFam4 reference carries it). Each locus
+        # needs a call: 3-4 derived = drop ears, 0-2 = mostly erect.
+        if any(c['n_alt'] is None for c in calls): return None
+        n = sum(c['n_alt'] if l.get('derived') == l['alt'] else 2 - c['n_alt'] for l, c in zip(loci, calls))
+        txt = 'Likely floppy (drop) ears' if n >= 3 else 'Likely erect or semi-erect ears'
+        return f'{n}/4 drop-ear alleles', txt, conf
     # Catalogue-driven traits (no code per trait): rule + labels + phenotype text come from the catalogue entry.
     rule = trait.get('rule')
     a, r = trait.get('alt_label', 'A'), trait.get('ref_label', 'N')
@@ -258,11 +294,17 @@ def main():
     bcf = pysam.VariantFile(opt('--bcf')) if opt('--bcf') else None
     bam = pysam.AlignmentFile(opt('--bam'), 'rb') if opt('--bam') else None
     ctx = {'sex': opt('--sex')}
+    omia = None
+    if opt('--omia'):
+        try:
+            omia = {v['site_id']: v for v in json.load(open(opt('--omia'))).get('variants', []) if v.get('site_id')}
+        except (OSError, ValueError) as e:
+            print(f'omia_result.json unreadable ({e}): Panel v3 trait cards will be no-calls')
     traits_out = []
     # furnishings first: it modifies curl and shedding
     order = sorted(cat['traits'], key=lambda t: 0 if t['id'] == 'furnishings' else 1)
     for tr in order:
-        calls = [dict(locus=l['id'], **call_locus(l, bcf, bam)) for l in tr['loci']]
+        calls = [dict(locus=l['id'], **call_locus(l, bcf, bam, omia)) for l in tr['loci']]
         res = interpret(tr, calls, ctx)
         entry = {'id': tr['id'], 'name': tr['name'], 'group': tr['group'], 'gene': tr['gene'],
                  'description': tr.get('description', ''), 'loci': calls}

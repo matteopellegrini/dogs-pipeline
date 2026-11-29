@@ -1,5 +1,5 @@
 {
- "version": "2026-11-07",
+ "version": "2026-11-28",
  "method": "Single-gene physical traits from Dog10K-imputed genotypes (GP >= 0.8) with read-level calls for indels, insertions and copy-number events (canFam4 coordinates from OMIA and flank-mapped literature positions; see analysis/traits/).",
  "traits": [
   {
@@ -553,6 +553,118 @@
      "chrom": "chr13",
      "pos": 47906539,
      "len": 1
+    }
+   ]
+  },
+  {
+   "id": "short_legs_cddy",
+   "name": "Short legs (CDDY)",
+   "group": "body",
+   "gene": "FGF4 retrogene (chr12)",
+   "description": "An extra copy of the FGF4 gene inserted on chromosome 12 shortens the legs a little and makes the spinal discs age early (chondrodystrophy). It is common in Dachshunds, Beagles, Corgis, Cocker Spaniels and many mixes. The disc risk is covered in the Genetic Health report.",
+   "rule": "additive",
+   "alt_label": "I",
+   "ref_label": "N",
+   "pheno_alt2": "Shortened legs likely (two copies)",
+   "pheno_het": "Slightly shortened legs possible (one copy)",
+   "pheno_ref2": "No CDDY leg-shortening copy",
+   "source": "Brown et al. 2017, PNAS (doi:10.1073/pnas.1709082114); Panel v3 catalogue cat093",
+   "loci": [
+    {
+     "id": "FGF4 retrogene insertion, chr12",
+     "type": "panel_v3",
+     "site_id": "cat093"
+    }
+   ]
+  },
+  {
+   "id": "short_legs_cdpa",
+   "name": "Short legs (CDPA)",
+   "group": "body",
+   "gene": "FGF4 retrogene (chr18)",
+   "description": "A second FGF4 copy, inserted on chromosome 18, gives the short-legged build of Basset Hounds, Dachshunds, Corgis and many terriers (chondrodysplasia). Each copy shortens the legs further. It shapes the body; it is not the disc-disease copy.",
+   "rule": "additive",
+   "alt_label": "I",
+   "ref_label": "N",
+   "pheno_alt2": "Short legs likely (two copies)",
+   "pheno_het": "Shorter legs likely (one copy)",
+   "pheno_ref2": "No CDPA leg-shortening copy",
+   "source": "Parker et al. 2009, Science (doi:10.1126/science.1173275); Panel v3 catalogue cat469",
+   "loci": [
+    {
+     "id": "FGF4 retrogene insertion, chr18",
+     "type": "panel_v3",
+     "site_id": "cat469"
+    }
+   ]
+  },
+  {
+   "id": "ear_carriage",
+   "name": "Ear carriage",
+   "group": "body",
+   "gene": "MSRB3 / HMGA2",
+   "description": "Two neighbouring regions on chromosome 10 explain much of why some dogs have floppy ears and others erect ones. Dogs carrying three or four of the drop-ear versions almost always have floppy ears. Other genes and breed history also shape the ear, so this is a likelihood, not a certainty.",
+   "source": "Rudolph et al. 2025, Sci Rep (PMID 41419635); Wang et al. 2024, Mol Biol Evol (PMID 38842255)",
+   "loci": [
+    {
+     "id": "MSRB3 3' UTR",
+     "type": "snp",
+     "chrom": "chr10",
+     "pos": 8394697,
+     "ref": "C",
+     "alt": "T",
+     "derived": "T"
+    },
+    {
+     "id": "HMGA2 intron 3 (SINE)",
+     "type": "snp",
+     "chrom": "chr10",
+     "pos": 8721822,
+     "ref": "A",
+     "alt": "G",
+     "derived": "A"
+    }
+   ]
+  },
+  {
+   "id": "hair_ridge",
+   "name": "Hair ridge",
+   "group": "coat",
+   "gene": "FGF3/FGF4/FGF19/ORAOV1",
+   "description": "A duplication of four genes makes a stripe of hair along the back grow against the rest of the coat, as in Rhodesian and Thai Ridgebacks. One copy is enough. Two copies raise the risk of a skin condition called dermoid sinus, which the Genetic Health report covers.",
+   "rule": "dominant",
+   "alt_label": "R",
+   "ref_label": "N",
+   "pheno_alt2": "Hair ridge along the back likely",
+   "pheno_het": "",
+   "pheno_ref2": "No ridge duplication",
+   "source": "Salmon Hillbertz et al. 2007, Nat Genet (doi:10.1038/ng.2007.4); Panel v3 catalogue cat044",
+   "loci": [
+    {
+     "id": "133-kb duplication, chr18",
+     "type": "panel_v3",
+     "site_id": "cat044"
+    }
+   ]
+  },
+  {
+   "id": "hairless_deerhound",
+   "name": "Hairlessness (Scottish Deerhound type)",
+   "group": "coat",
+   "gene": "SGK3",
+   "description": "A one-letter insertion in SGK3 found in Scottish Deerhounds causes puppies to be born with little or no hair when they carry two copies. It is a different SGK3 change from the American Hairless Terrier one.",
+   "rule": "recessive",
+   "alt_label": "hr",
+   "ref_label": "N",
+   "pheno_alt2": "Likely hairless or very sparse coat",
+   "pheno_het": "Normal coat, carries one copy",
+   "pheno_ref2": "Very unlikely to be hairless",
+   "source": "OMIA; Panel v3 catalogue cat433 (SGK3 c.137_138insT)",
+   "loci": [
+    {
+     "id": "SGK3 c.137_138insT",
+     "type": "panel_v3",
+     "site_id": "cat433"
     }
    ]
   }
