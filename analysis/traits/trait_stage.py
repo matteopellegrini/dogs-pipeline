@@ -5,7 +5,7 @@ Stage 13b: single-gene physical traits -> traits_result.json (Embark-style
 
   trait_stage.py <trait_catalog.json> <out.json> --bcf <imputed.bcf> --bam <markdup.bam>
                  [--omia <omia_result.json with Panel v3 calls>]
-                 [--sex male|female]
+                 [--sex male|female] [--catref <per-kit catref_calls file (KRT71 curl from the catalogue reference)>]
 
 Genotyping engines (chosen per locus by its `type`):
   snp / small indel   Dog10K-imputed GT when the site is in the panel and
@@ -24,9 +24,14 @@ with alt_label, ref_label and pheno_alt2 / pheno_het / pheno_ref2; the catalogue
 carries coordinates, alleles and copy. Calls carry a confidence and
 the evidence (source, reads, GP) so the report can say how sure we are.
 """
-import json, sys, math
+import json, os, sys, math
 import numpy as np
 import pysam
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'imputation_panel', 'v3'))
+import catref_calls as _crc
+CONFLICT_SRC = 'catalogue reference vs reads disagree'
+CATREF = {}       # --catref <per-kit catref_calls file>: validated catalogue-reference calls (KRT71 curl), else empty
 
 MIN_GP = 0.8
 MIN_BQ, MIN_MQ = 20, 20
@@ -141,6 +146,20 @@ def call_locus(loc, bcf, bam, omia=None):
         return panel_v3_call(omia, loc['site_id'])
     chrom = loc['chrom']; pos = int(loc.get('pos') or loc.get('start'))
     if t in ('snp', 'del', 'ins') and len(loc.get('ref', '')) == 1 and len(loc.get('alt', '')) == 1 and t == 'snp':
+        # Catalogue-reference imputation first (panel v3 step 7, --catref), combined with the reads at the site.
+        cr = next((v for v in CATREF.values() if v['chrom'] == chrom and v['pos'] == pos), None)
+        if cr and {cr['ref'], cr['alt']} == {loc['ref'], loc['alt']}:
+            c = pileup_bases(bam, chrom, pos) if bam is not None else {}
+            nr, na = c.get(cr['ref'], 0), c.get(cr['alt'], 0)
+            d = _crc.decide(_crc.posterior(cr['gp'], nr, na), 'coat')
+            if d is None and _crc.conflicted(cr['gp'], nr, na):
+                # the imputation and the kit's own reads disagree: not determined, not the read-only call
+                return dict(n_alt=None, source=CONFLICT_SRC, confidence='none',
+                            evidence={'gp': [round(x, 3) for x in cr['gp']], 'ref_reads': nr, 'alt_reads': na})
+            if d:
+                n_alt = d[0] if cr['alt'] == loc['alt'] else 2 - d[0]
+                return dict(n_alt=n_alt, source='catalogue reference imputed', confidence=d[1],
+                            evidence={'gp': [round(x, 3) for x in cr['gp']], 'ref_reads': nr, 'alt_reads': na})
         r = imputed_gt(bcf, chrom, pos, loc['ref'], loc['alt'])
         if r and r[1] is not None and r[1] >= MIN_GP:
             return dict(n_alt=r[0], source='Dog10K imputed', confidence='high' if r[1] >= 0.95 else 'medium', evidence={'gt': r[2], 'max_gp': round(r[1], 3)})
@@ -294,6 +313,7 @@ def main():
     bcf = pysam.VariantFile(opt('--bcf')) if opt('--bcf') else None
     bam = pysam.AlignmentFile(opt('--bam'), 'rb') if opt('--bam') else None
     ctx = {'sex': opt('--sex')}
+    CATREF.update(_crc.load(opt('--catref')))
     omia = None
     if opt('--omia'):
         try:
@@ -305,7 +325,9 @@ def main():
     order = sorted(cat['traits'], key=lambda t: 0 if t['id'] == 'furnishings' else 1)
     for tr in order:
         calls = [dict(locus=l['id'], **call_locus(l, bcf, bam, omia)) for l in tr['loci']]
-        res = interpret(tr, calls, ctx)
+        # a locus whose catalogue-reference call and reads disagree makes the whole trait not determined (the trait's
+        # other sites alone would otherwise give a definite answer)
+        res = None if any(c.get('source') == CONFLICT_SRC for c in calls) else interpret(tr, calls, ctx)
         entry = {'id': tr['id'], 'name': tr['name'], 'group': tr['group'], 'gene': tr['gene'],
                  'description': tr.get('description', ''), 'loci': calls}
         if res:

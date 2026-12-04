@@ -3843,15 +3843,52 @@ log "=== Stage 13: Coat color ==="
 CALL_BAM="$OUT/markdup.bam"
 [[ -f "$CALL_BAM" ]] || CALL_BAM="$OUT/sites.bam"
 [[ -f "$CALL_BAM" ]] || die "Stage 13 needs reads: neither markdup.bam nor sites.bam in $OUT — refusing to write a degraded report"
+# Catalogue-reference calls (panel v3 step 7, LIVE on the cohort 2026-12-03 tag cr1203): MC1R e1, CBD103 KB (presence),
+# TYRP1 bs, KRT71 c1 and ATP7B imputed from this kit's window genotypes against deeply sequenced reference dogs
+# (analysis/imputation_panel/v3/catref_kit.sh, frozen references in reference_panel/panel_v3/catref). Used by the coat
+# stage below, the omia rewrite after 13c and the trait stage. A staging run that passes its own CATREF_CALLS keeps it;
+# CATREF=0 turns the step off. On failure the loci keep their read/GLIMPSE calls.
+CATREF_DIR="${CATREF_DIR:-$D/reference_panel/panel_v3/catref}"
+CATREF_READS="${CATREF_READS:-}"
+if [[ -z "${CATREF_CALLS:-}" && "${CATREF:-1}" == "1" ]]; then
+    if [[ -s "$CATREF_DIR/sites.tsv" && -s "$IMPUTED_BCF" ]]; then
+        log "  catalogue-reference imputation (MC1R e1, KB, TYRP1 bs, KRT71, ATP7B)"
+        rm -rf "$OUT/catref"
+        if FASTA="$FASTA" bash "$D/analysis/imputation_panel/v3/catref_kit.sh" "$DOG_LOWER" "$CALL_BAM" "$IMPUTED_BCF" \
+               "$CATREF_DIR" "$OUT/catref" > "$OUT/catref.log" 2>&1; then
+            CATREF_CALLS="$OUT/catref/calls.tsv"; CATREF_READS="$OUT/catref/reads.json"
+        else log "  WARNING: catalogue-reference imputation failed — those loci keep their read/GLIMPSE calls"; fi
+        sed 's/^/    /' "$OUT/catref.log" | tee -a "$LOG" || true
+    else log "  catalogue references or imputed BCF missing — catalogue-reference calls skipped"; fi
+fi
+if [[ -n "${CATREF_CALLS:-}" && -z "$CATREF_READS" ]]; then   # staging layout: <kit>.tsv next to <kit>.reads.json
+    CATREF_READS="${CATREF_CALLS%.tsv}.reads.json"
+fi
 export IMPUTED_BCF MARKDUP_BAM="$CALL_BAM" PUB DOG_LOWER \
-       ASIP_DIR="$D/analysis/asip" ASIP_HAPS="$D/reference_json/asip_haplotypes.json"
+       ASIP_DIR="$D/analysis/asip" ASIP_HAPS="$D/reference_json/asip_haplotypes.json" \
+       CATREF_LIB="$D/analysis/imputation_panel/v3" CATREF_CALLS="${CATREF_CALLS:-}"
 "$DATA_PYTHON" - << 'PYEOF'
-import subprocess, json, pysam, re, tempfile, os
+import subprocess, json, pysam, re, tempfile, os, sys
 
 BCF     = os.environ['IMPUTED_BCF']
 BAM     = os.environ['MARKDUP_BAM']
 PUB     = os.environ['PUB']
 MIN_GP  = 0.80   # min max(GP) to trust a GLIMPSE2 call
+
+# Catalogue-reference calls (panel v3 step 7; analysis/imputation_panel/v3/catref_calls.py): imputed GPs for MC1R e1,
+# CBD103 KB and TYRP1 bs from deeply sequenced reference dogs whose genotype at the site was read directly. Used only
+# when CATREF_CALLS names a per-kit file and only where this kit's own reads do not already decide the locus.
+# Unset (the default) = the coat stage behaves exactly as before.
+sys.path.insert(0, os.environ.get('CATREF_LIB', ''))
+try:
+    import catref_calls as _crc
+    CATREF = _crc.load(os.environ.get('CATREF_CALLS'))
+except ImportError:
+    _crc, CATREF = None, {}
+if CATREF:
+    print('catalogue-reference calls: ' + ', '.join(f"{k} GP {'/'.join(f'{x:.2f}' for x in v['gp'])}" for k, v in sorted(CATREF.items())))
+CATREF_NOTE = ('imputed from the DNA around the site, matched against thousands of deeply sequenced dogs whose '
+               'genotype here was read directly')
 
 # ── Causal variant table ──────────────────────────────────────────────────
 # exp_ref/exp_alt: expected REF/ALT in canFam4; if swapped in BCF, n_alt is flipped.
@@ -4422,6 +4459,40 @@ def call_locus(locus, calls):
                     and c['found'] and c.get('n_alt') is not None), None)
         e1_ref = e1['bam_counts'].get('G', 0) if e1 else 0
         e1_alt = e1['bam_counts'].get('A', 0) if e1 else 0
+        n_tag = tag['n_alt'] if tag else None
+        # Catalogue-reference imputation at the stop itself, combined with the reads there, when the reads alone
+        # do not decide (the three read rules below).
+        reads_decide = (e1_alt >= 2 and e1_ref == 0) or (e1_ref >= 1 and e1_alt >= 1) or e1_ref >= 2
+        cr = CATREF.get('cat411') if CATREF else None
+        if cr and not reads_decide:
+            d = _crc.decide(_crc.posterior(cr['gp'], e1_ref, e1_alt), 'coat')
+            if d is None and _crc.conflicted(cr['gp'], e1_ref, e1_alt):
+                return '?', '?', 'low', ('Not determined: the MC1R recessive-red site imputed from the DNA around it and '
+                                         'this dog\'s own read(s) there disagree, and the sequencing depth is too low to settle it')
+            # More e copies than non-mask MC1R backgrounds (the tag): the two imputations disagree, so leave the
+            # locus to the rules below (the app shows no confidence grade, so a 'low' call would still read as a call).
+            if d and n_tag is not None and d[0] > n_tag:
+                d = None
+            if d:
+                g, conf = d
+                rd = f' ({e1_ref + e1_alt} read{"s" if e1_ref + e1_alt != 1 else ""} at the site)' if e1_ref + e1_alt else ''
+                if g == 2:
+                    return ('e', 'e', conf, f'Recessive red (e/e): both MC1R copies carry the p.Arg306* stop, {CATREF_NOTE}{rd} '
+                            f'— all coat pigment is phaeomelanin (cream/yellow/red)')
+                if g == 1:
+                    # e arises only on the non-mask background: with one mask-type (Em) copy the dog is Em/e
+                    a1 = 'Em' if n_tag == 1 else 'E'
+                    return (a1, 'e', conf, f'Carrier for recessive red ({a1}/e): one MC1R copy carries the p.Arg306* stop, '
+                            f'{CATREF_NOTE}{rd} — eumelanin coat is expressed'
+                            + ('; the other copy is the V264 mask-type haplotype' if a1 == 'Em' else ''))
+                if n_tag == 0:
+                    return ('Em', 'Em', conf, f'No recessive-red stop ({CATREF_NOTE}{rd}) and both copies are the V264 '
+                            f'mask-type functional haplotype (Em/Em) — eumelanin coat expressed; a melanistic mask may show '
+                            f'where the coat is phaeomelanin-patterned')
+                if n_tag == 1:
+                    return ('E', 'Em', conf, f'No recessive-red stop ({CATREF_NOTE}{rd}); one mask-type (V264) and one '
+                            f'standard MC1R copy — eumelanin coat is expressed')
+                return ('E', 'E', conf, f'No recessive-red stop ({CATREF_NOTE}{rd}) — eumelanin coat is expressed')
         if not tag and not e1:
             return '?', '?', 'low', 'MC1R not covered by the imputation panel or by reads at this depth'
         # Direct reads at the stop codon outrank the tag; the tag then adds to the
@@ -4496,6 +4567,22 @@ def call_locus(locus, calls):
         if nd in (1, 2) and nr == 0:
             return 'KB', '?', 'medium' if nd == 2 else 'low', \
                 f'{nd} read(s) carry the CBD103 deletion — at least one KB copy (solid eumelanin); whether the second copy is KB is not resolved at this depth'
+        # Catalogue-reference imputation of the KB deletion (no deletion read here), PRESENCE ONLY: it tells KB from
+        # ky/ky reliably, not KB/KB from KB/ky. Reads spanning the site without the deletion count as ky reads.
+        cr = CATREF.get('cat218') if CATREF else None
+        if cr and nr < 6:
+            q = _crc.posterior(cr['gp'], nr, 0)
+            p_kb = 1 - q[0]
+            rd = f' ({nr} read{"s" if nr != 1 else ""} span the site without it)' if nr else ''
+            if p_kb >= 0.90:
+                return 'KB', '?', 'high' if p_kb >= 0.99 else 'medium', \
+                    f'Dominant black — at least one KB copy at the CBD103 deletion, {CATREF_NOTE}{rd}: solid eumelanin, A locus hidden; whether both copies are KB is not resolved'
+            if p_kb <= 0.10:
+                return 'ky', 'ky', 'high' if p_kb <= 0.01 else 'medium', \
+                    f'No KB — the CBD103 deletion is absent, {CATREF_NOTE}{rd} (ky/ky): the A locus sets the pattern'
+            if _crc.conflicted(cr['gp'], nr, 0):
+                return '?', '?', 'low', ('Not determined: the CBD103 (KB) site imputed from the DNA around it and this '
+                                         'dog\'s own read(s) there disagree, and the sequencing depth is too low to settle it')
         # Imputed KB-haplotype tag (GP >= 0.8 only); None when unusable.
         n_tag = None
         if KB_TAG_FALLBACK:
@@ -4560,6 +4647,17 @@ def call_locus(locus, calls):
         d = {k: (rc[k]['n_alt'] if k in rc else 0) for k in ('bs', 'bd')}
         strict = {k: (d[k] if k in rc and rc[k]['conf'] != 'low' else 0) for k in d}
         cov = {'bs': BS_EVIDENCE['n_alt'] + BS_EVIDENCE['n_ref'], 'bd': BD_EVIDENCE['n_del'] + BD_EVIDENCE['n_ref']}
+        # bs copies from the catalogue-reference imputation (with the reads at the site) when < 3 reads cover it.
+        cr = CATREF.get('cat349') if CATREF else None
+        bs_cr = None
+        if cr and cov['bs'] < 3:
+            bs_cr = _crc.decide(_crc.posterior(cr['gp'], BS_EVIDENCE['n_ref'], BS_EVIDENCE['n_alt']), 'coat')
+            if bs_cr:
+                d['bs'] = strict['bs'] = bs_cr[0]
+                cov['bs'] = 3              # the bs site counts as checked
+            elif _crc.conflicted(cr['gp'], BS_EVIDENCE['n_ref'], BS_EVIDENCE['n_alt']):
+                return '?', '?', 'low', ('Not determined: the TYRP1 bs brown site imputed from the DNA around it and this '
+                                         'dog\'s own read(s) there disagree, and the sequencing depth is too low to settle it')
         if bc is None and not rc and cov['bs'] < 3 and cov['bd'] < 3:
             return '?', '?', 'low', 'TYRP1 brown alleles not assessable at this sequencing depth'
         cis_sd = bool(BS_BD_PHASE and BS_BD_PHASE['both'] > 0
@@ -4573,8 +4671,10 @@ def call_locus(locus, calls):
         n, n_strict = count(d), count(strict)
         # Is the dog's other chromosome actually checked? Only if both read-only sites have reads.
         resolved = cov['bs'] >= 3 and cov['bd'] >= 3
-        rb_used = [c for c in B_READ_CALLS if c['n_alt'] > 0]
-        names = [f"{k} ({rc[k]['source'][11:-1]})" for k in ('bs', 'bd') if k in rc]
+        rb_used = [c for c in B_READ_CALLS if c['n_alt'] > 0 and not (bs_cr and '(bs)' in c['effect'])]
+        names = [f"{k} ({rc[k]['source'][11:-1]})" for k in ('bs', 'bd') if k in rc and not (k == 'bs' and bs_cr)]
+        if bs_cr and bs_cr[0]:
+            names.insert(0, f'bs p.Gln331* ({bs_cr[0]} cop{"y" if bs_cr[0] == 1 else "ies"}, {CATREF_NOTE})')
         if bc:
             names.insert(0, f'bc p.Cys41Ser ({bc_how}, {bc} cop{"y" if bc == 1 else "ies"})')
         names += [f"{c['name']} ({c['variant_reads']} variant / {c['reference_reads']} reference reads)" for c in B_EXTRA]
@@ -4756,8 +4856,9 @@ for locus in ['E', 'K', 'A', 'B', 'D', 'M', 'H', 'S', 'W']:
     # from. At 0.2x a KB/KB "high" came from one site at GP 0.64 backed by a
     # single read, on a dog that is red and white (kit 31231210404804,
     # 2026-09-13). E decided from reads at the p.306 stop is exempt.
+    # Catalogue-reference calls (CATREF_NOTE in the text) are exempt too: validated on their own, not on these sites.
     if locus in ('E', 'K', 'B', 'D') and not (locus == 'E' and 'reads at MC1R' in interp) \
-            and not (locus == 'K' and 'CBD103 deletion' in interp):
+            and not (locus == 'K' and 'CBD103 deletion' in interp) and CATREF_NOTE not in interp:
         site_confs = [c['conf'] for c in variant_calls
                       if c['locus'] == locus and c['found'] and c.get('n_alt') is not None
                       and c['source'].startswith('Dog10K imputed')]
@@ -4861,6 +4962,11 @@ def predict_phenotype(loci_gt):
     elif is_dd:
         eume_color = 'blue/grey'
         nose_color = 'blue/grey nose and pads'
+    elif b1 == '?' and b2 == '?':
+        # B locus not determined (e.g. the imputed bs call and the dog's own reads disagree): name both
+        eume_color = 'black or chocolate' if not is_dd else 'blue/grey or isabella/lilac'
+        nose_color = ('black or liver/brown nose and pads' if not is_dd else
+                      'blue/grey or isabella/lilac nose and pads') + ' (brown locus not determined)'
     else:
         eume_color = 'black'
         nose_color = 'black nose and pads'
@@ -4872,7 +4978,7 @@ def predict_phenotype(loci_gt):
     # Unresolved E ('e?'): both MC1R copies on the e-compatible background but
     # the causal stop not covered by reads. State both scenarios rather than
     # asserting either one — the owner's eyes resolve it instantly.
-    if e1 == 'e?':
+    if e1 == 'e?' or (e1 == '?' and e2 == '?'):
         alt_solid = f'solid {eume_color}' if 'KB' in (k1, k2) else f'{eume_color} (patterned by the A locus)'
         base_color = (f'Not resolved at this sequencing depth — either cream/yellow/red (if e/e) '
                       f'or {alt_solid} (if a functional MC1R copy is present). '
@@ -4960,6 +5066,11 @@ def predict_phenotype(loci_gt):
                    f'A locus pattern not determined at this sequencing depth (sable, agouti or tan points). '
                    f'{nose_color.capitalize()}.')
 
+    if k1 == '?' and k2 == '?':
+        # K locus not determined: dominant black (KB) would hide the A-locus pattern above, so name both
+        base_color = (f'Not resolved at this sequencing depth — either solid {eume_color} (if the dog carries '
+                      f'dominant black, KB) or: {base_color[0].lower()}{base_color[1:]}')
+        pattern = f'If KB: solid {eume_color}{mask_note}. Otherwise: {pattern}'
     return base_color, pattern, dil_str
 
 base_color, pattern, dilution = predict_phenotype(loci_gt)
@@ -5116,6 +5227,14 @@ if [[ "${PANEL_V3:-1}" == "1" ]]; then
         else log "  WARNING: panel v3 scoring failed — omia_result.json left as stage 8 wrote it"; fi
     else log "  panel v3 model, catalogue, markdup.bam or omia_result.json missing — panel v3 skipped"; fi
 fi
+# Catalogue-reference entries of the Genetic Health / traits table (MC1R, TYRP1 bs, KRT71, ATP7B; KB stays the read
+# call): rewritten from the same posterior the coat and trait cards use, so the table and the cards agree.
+if [[ -n "${CATREF_CALLS:-}" && -s "${CATREF_CALLS:-}" && -s "$PUB/omia_result.json" ]]; then
+    CR_READS="{}"; [[ -s "${CATREF_READS:-}" ]] && CR_READS="$CATREF_READS"
+    "$DATA_PYTHON" "$D/analysis/imputation_panel/v3/catref_omia_apply.py" "$CATREF_CALLS" "$PUB/omia_result.json" \
+        "$PUB/omia_result.json" "$CR_READS" "$PUB/coat_color.json" 2>&1 | sed 's/^/  /' | tee -a "$LOG" \
+      || log "  WARNING: catalogue-reference omia rewrite failed"
+fi
 fi # end stage 13c
 
 if (( FROM_STAGE <= 13 && TO_STAGE >= 13 )); then
@@ -5130,6 +5249,7 @@ TRAIT_BAM="$OUT/markdup.bam"; [[ -s "$TRAIT_BAM" ]] || TRAIT_BAM="$OUT/sites.bam
 if [[ -s "$REF_JSON/trait_catalog.json" && ( -s "$IMPUTED_BCF" || -s "$TRAIT_BAM" ) ]]; then
     "$DATA_PYTHON" "$D/analysis/traits/trait_stage.py" "$REF_JSON/trait_catalog.json" "$PUB/traits_result.json" \
         $( [[ -s "$IMPUTED_BCF" ]] && echo --bcf "$IMPUTED_BCF" ) $( [[ -s "$TRAIT_BAM" ]] && echo --bam "$TRAIT_BAM" ) $( [[ -s "$PUB/omia_result.json" ]] && echo --omia "$PUB/omia_result.json" ) \
+        $( [[ -n "${CATREF_CALLS:-}" && -s "${CATREF_CALLS:-}" ]] && echo --catref "$CATREF_CALLS" ) \
       || log "  WARNING: trait stage failed — traits_result.json not written"
 else log "  trait catalogue or inputs missing — traits skipped"; fi
 fi # end stage 13b
