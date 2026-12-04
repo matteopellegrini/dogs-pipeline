@@ -5,7 +5,7 @@
 # are backed up as <file>.pre-<tag>.json and the staged copies written (fresh mtime, so republish_files.sh picks it up).
 D=/u/project/pellegrini/gkislik/dogs; cd $D
 TAG=${1:?tag}; LIST=${2:?list}; DRY=${DRY:-1}
-FILES="coat_color.json traits_result.json omia_result.json"
+FILES=${FILES:-"coat_color.json traits_result.json omia_result.json"}
 n=0; prom=0; same=0; nost=0; newer=0
 declare -A fc
 while IFS=$'\t' read -r name barcode pub work; do

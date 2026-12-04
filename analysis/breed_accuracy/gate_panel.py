@@ -20,7 +20,8 @@ import lai_hmm
 
 args = sys.argv[1:]
 jobs = int(args[args.index('--jobs') + 1]) if '--jobs' in args else 8
-args = [a for i, a in enumerate(args) if a != '--jobs' and (i == 0 or args[i - 1] != '--jobs')]
+dump = args[args.index('--dump') + 1] if '--dump' in args else None     # per-kit reported proportions (panel, kit, breed, prop)
+args = [a for i, a in enumerate(args) if a not in ('--jobs', '--dump') and (i == 0 or args[i - 1] not in ('--jobs', '--dump'))]
 ds_dir, panels = args[0], args[1:]
 paths = sorted(glob.glob(f'{ds_dir}/*.tsv.gz'))
 PANEL = {}
@@ -64,6 +65,10 @@ def one(job):
 if __name__ == '__main__':
     with Pool(jobs) as pool:
         res = pool.map(one, [(pd, p) for pd in panels for p in paths], chunksize=4)
+    if dump:
+        with open(dump, 'w') as fh:
+            for pd, kit, props in res:
+                for b, v in props.items(): fh.write(f'{os.path.basename(pd.rstrip("/"))}\t{kit}\t{b}\t{v:.4f}\n')
     count = {pd: Counter() for pd in panels}
     for pd, kit, props in res:
         for b, v in props.items():

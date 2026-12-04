@@ -50,6 +50,12 @@ NOT_DETERMINED = {
     'cat147': 'PNPLA1: complex deletion-insertion in a TAC repeat; the pileup does not see the inserted sequence',
     'cat010': 'ABCA4: 1-bp duplication in a C run; short-read pileups miss it',
     'cat446': 'KLKB1: no carriers called where ~0.6% of mixed-breed dogs carry it; catalogue allele under review',
+    # 2026-12-03 (Matteo): the catalogue entries re-curated 2026-11-16 against Donner 2023 describe a different change
+    # than the one genotyped; held until panel v3 calls the re-curated alleles (GALC/DLX6 in the SV pass).
+    'cat006': 'GALC: the causal change is a 78-bp insertion (re-curated 2026-11); the current genotype tested a different allele',
+    'cat167': 'DLX6: the causal change is a 2,056-bp LINE-1 insertion (re-curated 2026-11); the current genotype tested a different allele',
+    'cat329': 'SLC19A3: the causal change is c.624delinsTGCAA (re-curated 2026-11); the current genotype tested a different allele',
+    'cat232': 'COL1A2: the causal change is c.3856_3859delins (re-curated 2026-11); the current genotype tested a different allele',
 }
 
 def is_gt(x):
@@ -74,14 +80,21 @@ def gt_key(v):
     keys = [k for k, x in v.items() if is_gt(x) and k not in DOG_KEYS]
     return keys[-1] if keys else None
 
+# Sites whose live calls come from a later step (stage-13c seq_allele_caller, 2026-11-15): never re-held on existing
+# reports (2026-12-03: a plain --hold reverted their seq-caller calls; restored from the backups before publishing).
+SEQ_CALLED = {'cat073', 'cat147', 'cat010', 'cat446'}
+
 def hold(paths):
-    """Rewrite the NOT_DETERMINED entries of existing reports in place; prints the calls it replaced."""
+    """Rewrite the NOT_DETERMINED entries of existing reports in place (HOLD_SITES=a,b limits it; seq-called sites are
+    always skipped); prints the calls it replaced."""
+    only = set(filter(None, os.environ.get('HOLD_SITES', '').split(',')))
     for path in paths:
         res = json.load(open(path))
         changed = []
         for v in res['variants']:
             sid, k = v.get('site_id'), gt_key(v)
-            if sid in NOT_DETERMINED and k and v[k].get('basis') != 'held':
+            if sid in NOT_DETERMINED and sid not in SEQ_CALLED and (not only or sid in only) and k \
+                    and v[k].get('basis') != 'held':
                 changed.append(f"{sid}:{v[k].get('zygosity')}")
                 v[k] = held_genotype(sid)
         if changed:

@@ -20,11 +20,13 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--ec", required=True); ap.add_argument("--profile", required=True)
 ap.add_argument("--reads", type=int, required=True); ap.add_argument("--panel", required=True)
 ap.add_argument("--out", required=True)
+ap.add_argument("--min-reads", type=int, default=None, help="override the panel's min_microbial_reads")
 a = ap.parse_args()
 panel = json.load(open(a.panel)); rules = panel["rules"]
+min_reads = rules["min_microbial_reads"] if a.min_reads is None else a.min_reads
 
-if a.reads < rules["min_microbial_reads"]:
-    print(f"SKIP: {a.reads} microbial reads < {rules['min_microbial_reads']}"); sys.exit(0)
+if a.reads < min_reads:
+    print(f"SKIP: {a.reads} microbial reads < {min_reads}"); sys.exit(0)
 
 # Enterobacterales share from the MetaPhlAn profile (order-level row).
 entero = 0.0
@@ -50,6 +52,9 @@ base = {"version": 1, "generated": datetime.date.today().isoformat(),
         "source": "HUMAnN 3.9 on unmapped reads (capped at 5M)", "microbial_reads": a.reads,
         "reference": panel["reference_description"],
         "caveat": "These results reflect the bacteria on the swab on the day it was taken and can change between swabs."}
+if a.reads < rules["min_microbial_reads"]:   # scored only because --min-reads lowered the floor
+    base.update(low_depth=True, low_depth_note=f"Scored from {a.reads:,} microbial reads, below the "
+                f"{rules['min_microbial_reads']:,} the reference panel requires; less reliable than usual.")
 
 if entero >= rules["overgrowth_enterobacterales_pct"]:
     doc = dict(base, status="overgrowth", enterobacterales_pct=round(entero, 1),
@@ -62,7 +67,8 @@ def percentile(v, ref):
 mods = []
 for m in panel["modules"]:
     key = m["key"]
-    if a.reads < m["min_reads"]:
+    # A lowered --min-reads lowers each module's floor in proportion (gingipains keep needing 2x).
+    if a.reads < m["min_reads"] * min(1.0, min_reads / rules["min_microbial_reads"]):
         mods.append({"key": key, "name": m["name"], "description": m["description"], "direction": m["direction"],
                      "measurable": False, "message": "Not measurable at this sample's sequencing depth.", "carriers": []})
         continue

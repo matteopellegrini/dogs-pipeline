@@ -138,19 +138,19 @@ if '--carry-apbt' in args:
     old_b = [l.strip() for l in open(f'{ROOT}/breed_panel/breeds.txt')]
     old_P = np.load(f'{ROOT}/breed_panel/phat.npy')
     f_da = old_P[:, old_b.index('AMERICAN_PIT_BULL_TERRIER')].astype(np.float64); n_da = 42
-    sel = [i for i in range(X.shape[1]) if labels[i] == 'AMERICAN_PIT_BULL_TERRIER']
-    if sel:
+    def carry_apbt(cols_sel):
+        sel = [i for i in cols_sel if labels[i] == 'AMERICAN_PIT_BULL_TERRIER']
+        if not sel: return f_da.astype(np.float32), 0
         sub = X[:, sel].astype(np.float64); typed = (sub >= 0); sub[~typed] = 0
-        f_new = (n_da * f_da + sub.sum(1) / 2.0) / (n_da + typed.sum(1))
-    else:
-        f_new = f_da
+        return ((n_da * f_da + sub.sum(1) / 2.0) / (n_da + typed.sum(1))).astype(np.float32), len(sel)
+    f_new, n_sel = carry_apbt(range(X.shape[1]))
     if 'AMERICAN_PIT_BULL_TERRIER' in bidx:
-        Pall[:, bidx['AMERICAN_PIT_BULL_TERRIER']] = f_new.astype(np.float32)
+        Pall[:, bidx['AMERICAN_PIT_BULL_TERRIER']] = f_new
     else:
         breeds.append('AMERICAN_PIT_BULL_TERRIER'); bidx['AMERICAN_PIT_BULL_TERRIER'] = len(breeds) - 1
-        Pall = np.hstack([Pall, f_new.astype(np.float32)[:, None]])
+        Pall = np.hstack([Pall, f_new[:, None]])
     cnt['AMERICAN_PIT_BULL_TERRIER'] = cnt.get('AMERICAN_PIT_BULL_TERRIER', 0) + n_da
-    print(f'APBT: carried the Darwin\'s Ark column (n=42) pooled with {len(sel)} new reference dogs', file=sys.stderr)
+    print(f'APBT: carried the Darwin\'s Ark column (n=42) pooled with {n_sel} new reference dogs', file=sys.stderr)
 np.save(f'{OUT}/phat.npy', Pall)
 open(f'{OUT}/breeds.txt', 'w').write('\n'.join(breeds) + '\n')
 os.system(f'cp {CONFIG["sites"]} {OUT}/sites.tsv')
@@ -171,7 +171,7 @@ for b in breeds:
         if len(idx) >= 4: held.extend(rng.choice(idx, size=max(1, int(round(HOLD * len(idx)))), replace=False))
 held = np.array(sorted(held)); train = np.setdiff1d(np.arange(X.shape[1]), held)
 Ptr = freqs(train)
-if '--carry-apbt' in args: Ptr[:, bidx['AMERICAN_PIT_BULL_TERRIER']] = Pall[:, bidx['AMERICAN_PIT_BULL_TERRIER']]   # no per-dog APBT genotypes to hold out
+if '--carry-apbt' in args: Ptr[:, bidx['AMERICAN_PIT_BULL_TERRIER']] = carry_apbt(train)[0]   # Darwin's Ark part has no per-dog genotypes to hold out; per-dog APBT dogs are held out
 # Stage 9 estimator on full-grid (missing sites mean-imputed to the panel-average dosage).
 def score(x):
     valid = x >= 0

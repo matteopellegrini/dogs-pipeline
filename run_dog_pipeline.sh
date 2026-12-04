@@ -111,7 +111,7 @@ COV_PANEL_1MB=$D/reference_panel/coverage_1mb_panel.json
 COV_PANEL_CNV=$D/reference_panel/coverage_cnv_panel.json
 COV_Z_1MB=5.0
 COV_Z_CNV=6.0
-BREED_PANEL=${BREED_PANEL:-$D/breed_panel_v23}   # v2.3 (2026-11-02): v2 + Shannon 2015 + 360 full-depth public genomes, 318 populations; breed_panel_v2 = v2 (311); breed_panel/ = v1 (230+APBT)
+BREED_PANEL=${BREED_PANEL:-$D/breed_panel_v3b}   # v3 (2026-12-03): v2.3 + ~5,800 public genomes (pseudo-haploid, half weight), 321 populations (minus NZ Heading Dog, Huntaway, Shiloh, VILLAGE_Ukraine); breed_panel_v23 = v2.3 (318); breed_panel_v2 = v2 (311); breed_panel/ = v1
 # breed_panel_v21/ (2026-10-29, 322) is NOT the default: its imputed public-genome columns drew rare breeds (Dutch Shepherd,
 # Sloughi, Podengo, Kelpie...) into customer mixes.
 BREED_SITES=$BREED_PANEL/sites.tsv     # chrom, pos, a1, a2 in Phat row order
@@ -2498,6 +2498,7 @@ PARKER_NAMES = {
 AKC_DISPLAY = {
     'STANDARD_POODLE': 'Poodle', 'MINIATURE_POODLE': 'Poodle',
     'TOY_POODLE': 'Poodle',
+    'PETIT_BLEU_DE_GASCOGNE': 'Petit Bleu de Gascogne',
     # Old German Shepherd is a coat variant, not a breed AKC or FCI recognises,
     # and the panel cannot separate it: its held-out dog is called German
     # Shepherd with 0% assigned to its own population.
@@ -2563,7 +2564,7 @@ breed_result = {
     'snps_used': int(valid.sum()),
     'k': P.shape[1],
     'pct_parker_covered': round(pct_covered, 1),
-    'reference_panel': (f'Breed panel v2.3 (2026-11): Parker 2017 (Cell Reports) + Dog10K + Hayward 2016 + Shannon 2015 + US pet-dog '
+    'reference_panel': (f'Breed panel v3 (2026-12): Parker 2017 (Cell Reports) + Dog10K + Hayward 2016 + Shannon 2015 + US pet-dog '
                         f'research cohort + public whole genomes (NCBI SRA), '
                         f'{P.shape[0]:,} SNPs, {P.shape[1]} populations (breeds, village-dog populations by region, gray wolf)'),
 
@@ -4562,8 +4563,17 @@ def call_locus(locus, calls):
             return 'KB', 'KB', 'high' if nd >= 5 else 'medium', \
                 f'Dominant black — {nd} of {nd} reads at the CBD103 deletion carry it (KB/KB): solid eumelanin, A locus hidden'
         if nd >= 1 and nr >= 1:
-            return 'KB', 'ky', 'high' if (nd >= 2 and nr >= 2) else 'medium', \
-                f'Dominant black carrier — {nd} read(s) with the CBD103 deletion and {nr} without (KB/ky): solid eumelanin, A locus hidden'
+            # KB/KB dogs often carry an extra CBD103 copy without the deletion (beta-defensin CNV): their reads run
+            # ~70-80% deleted, so a handful of reads cannot tell KB/ky (50%) from KB/KB. KB/ky only when the reads favour
+            # 50% over 75% by >= 10x (2026-12-03: 72 of 93 cohort KB/ky calls could not; a 100% Labrador read 4 del / 1 not).
+            lr = (0.5 ** (nd + nr)) / ((0.75 ** nd) * (0.25 ** nr))
+            if lr >= 10:
+                return 'KB', 'ky', 'high' if lr >= 100 else 'medium', \
+                    f'Dominant black carrier — {nd} read(s) with the CBD103 deletion and {nr} without (KB/ky): solid eumelanin, A locus hidden'
+            return 'KB', '?', 'high' if nd >= 2 else 'medium', \
+                (f'Dominant black — {nd} read(s) carry the CBD103 deletion and {nr} do not: at least one KB copy (solid '
+                 f'eumelanin, A locus hidden). Whether the second copy is KB is not resolved: KB/KB dogs often carry an extra '
+                 f'CBD103 copy without the deletion, which looks like a one-copy read mix at this depth')
         if nd in (1, 2) and nr == 0:
             return 'KB', '?', 'medium' if nd == 2 else 'low', \
                 f'{nd} read(s) carry the CBD103 deletion — at least one KB copy (solid eumelanin); whether the second copy is KB is not resolved at this depth'
@@ -5661,7 +5671,7 @@ else
             gzip -f "$HUMANN_DIR/${DOG_LOWER}_genefamilies.tsv" 2>/dev/null || true
             python3 "$D/analysis/oral_function/score_oral_function.py" \
                 --ec "$HUMANN_DIR/${DOG_LOWER}_ec_cpm.tsv" --profile "$MICRO_OUT" --reads "$MICRO_READS" \
-                --panel "$ORAL_FUNCTION_PANEL" --out "$PUB/oral_function_result.json" 2>&1 \
+                --panel "$ORAL_FUNCTION_PANEL" --min-reads "$ORAL_FUNCTION_MIN_READS" --out "$PUB/oral_function_result.json" 2>&1 \
                 | while IFS= read -r l; do log "  [oral_function] $l"; done
             [[ -f "$PUB/oral_function_result.json" ]] && log "  oral_function_result.json written" \
                 || log "  oral_function_result.json not written (see messages above)"
