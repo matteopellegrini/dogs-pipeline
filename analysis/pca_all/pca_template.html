@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Genotype PCA</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.27.0/plotly.min.js"></script>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10);
+  --s-dog10k: #2a78d6; --s-sra: #eb6834; --s-customer: #1baf7a; --s-cohort: #c3c2b7;
+  --critical: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+    --s-dog10k: #3987e5; --s-sra: #d95926; --s-customer: #199e70; --s-cohort: #4a4a46;
+    --critical: #e66767;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
+  --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+  --s-dog10k: #3987e5; --s-sra: #d95926; --s-customer: #199e70; --s-cohort: #4a4a46;
+  --critical: #e66767;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1240px; margin: 0 auto; padding: 24px 16px 48px; display: grid; gap: 20px; }
+h1 { font-size: 22px; margin: 0; text-wrap: balance; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+p { margin: 0; color: var(--ink2); max-width: 75ch; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; display: grid; gap: 2px; }
+.tile .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; display: flex; gap: 6px; align-items: center; }
+.tile .v { font-size: 22px; font-weight: 600; }
+.tile .s { font-size: 12px; color: var(--ink2); }
+.sw { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.seg button { background: var(--surface); color: var(--ink2); border: 0; padding: 6px 12px; font: inherit; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--s-dog10k); outline-offset: 2px; }
+label { color: var(--ink2); display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+#plot { width: 100%; height: min(72vh, 760px); }
+.tablewrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; position: sticky; top: 0; background: var(--surface); }
+td.num { font-variant-numeric: tabular-nums; text-align: right; }
+tr.sel td { background: color-mix(in srgb, var(--critical) 12%, transparent); }
+tbody tr { cursor: pointer; }
+.note { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header style="display:grid;gap:6px">
+    <h1>Genotype PCA of every dog we hold</h1>
+    <p>Principal components were fitted on the directly sequenced dogs (Dog10K plus SRA dogs with at least 90% of sites called). All other dogs were projected onto those axes by least squares on the sites they have. Customer kits and the research cohort are imputed, so they sit slightly closer to the centre than sequenced dogs of the same breed.</p>
+  </header>
+  <section class="tiles" id="tiles"></section>
+  <section class="controls">
+    <div class="seg" role="group" aria-label="Axes" id="axes"></div>
+    <label><input type="checkbox" id="hidelow" checked> Hide dogs with under 20% of sites called</label>
+    <label><input type="checkbox" id="onlyflag"> Only flagged dogs</label>
+  </section>
+  <section class="card"><div id="plot"></div></section>
+  <section>
+    <h2>Flagged dogs</h2>
+    <p class="note" id="flagnote"></p>
+    <div class="tablewrap" style="max-height:480px;margin-top:8px"><table><thead><tr>
+      <th>Source</th><th>ID</th><th>Reason</th><th>Score</th><th>F</th><th>Call rate</th><th>Depth</th><th>Label</th><th>Nearest reference breeds</th>
+    </tr></thead><tbody id="tb"></tbody></table></div>
+  </section>
+</main>
+<script>
+const D = __DATA__;
+const C = __COUNTS__;
+const SRC = [
+  {k: 'research_cohort', name: 'Research cohort', v: '--s-cohort', size: 4},
+  {k: 'sra', name: 'SRA genomes', v: '--s-sra', size: 5},
+  {k: 'dog10k', name: 'Dog10K reference', v: '--s-dog10k', size: 5},
+  {k: 'customer', name: 'Customer kits', v: '--s-customer', size: 5},
+];
+const AX = [[0, 1], [2, 3], [4, 5], [6, 7]];
+let ax = 0;
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const n = D.id.length;
+
+const tiles = document.getElementById('tiles');
+SRC.slice().reverse().filter(s => C.n[s.k]).forEach(s => {
+  const el = document.createElement('div'); el.className = 'tile';
+  el.innerHTML = `<span class="k"><span class="sw" style="background:var(${s.v})"></span>${s.name}</span>
+    <span class="v">${(C.n[s.k] || 0).toLocaleString()}</span>
+    <span class="s">${C.flag[s.k] || 0} flagged · ${C.low[s.k] || 0} under 20% called</span>`;
+  tiles.appendChild(el);
+});
+
+const axes = document.getElementById('axes');
+AX.forEach((a, i) => {
+  const b = document.createElement('button');
+  b.textContent = `PC${a[0] + 1} / PC${a[1] + 1}`;
+  b.setAttribute('aria-pressed', i === 0);
+  b.onclick = () => { ax = i; [...axes.children].forEach((c, j) => c.setAttribute('aria-pressed', j === i)); draw(); };
+  axes.appendChild(b);
+});
+
+function hover(i) {
+  const bits = [`<b>${D.id[i]}</b>`, D.breed[i] || '(no label)'];
+  if (D.depth[i]) bits.push(`depth ${D.depth[i]}x`);
+  bits.push(`call rate ${D.call[i]} · F ${D.F[i] ?? 'n/a'} · score ${D.knn[i]}`);
+  if (D.why[i]) bits.push(`<span style="color:${css('--critical')}">${D.why[i]}</span>`);
+  bits.push(`nearest: ${D.near[i]}`);
+  return bits.join('<br>');
+}
+
+function draw() {
+  const hl = document.getElementById('hidelow').checked;
+  const of = document.getElementById('onlyflag').checked;
+  const [a, b] = AX[ax];
+  const flagged = i => D.why[i] && D.why[i] !== 'low call rate';
+  const traces = SRC.map(s => {
+    const idx = [];
+    for (let i = 0; i < n; i++) {
+      if (D.src[i] !== s.k) continue;
+      if (hl && D.call[i] < 0.2) continue;
+      if (of && !flagged(i)) continue;
+      idx.push(i);
+    }
+    return {
+      type: 'scattergl', mode: 'markers', name: s.name,
+      x: idx.map(i => D.pc[i][a]), y: idx.map(i => D.pc[i][b]),
+      text: idx.map(hover), hovertemplate: '%{text}<extra></extra>', customdata: idx,
+      marker: {size: s.size, color: css(s.v), opacity: s.k === 'research_cohort' ? 0.55 : 0.8,
+               line: {width: 0}},
+    };
+  });
+  const fi = [];
+  for (let i = 0; i < n; i++) if (flagged(i) && !(hl && D.call[i] < 0.2)) fi.push(i);
+  traces.push({
+    type: 'scattergl', mode: 'markers', name: 'Flagged outlier',
+    x: fi.map(i => D.pc[i][a]), y: fi.map(i => D.pc[i][b]),
+    text: fi.map(hover), hovertemplate: '%{text}<extra></extra>', customdata: fi,
+    marker: {size: 10, color: 'rgba(0,0,0,0)', line: {width: 2, color: css('--critical')}},
+  });
+  const axis = t => ({title: {text: t, font: {color: css('--ink2'), size: 12}}, gridcolor: css('--grid'),
+    zerolinecolor: css('--axis'), linecolor: css('--axis'), tickfont: {color: css('--muted'), size: 11}});
+  Plotly.react('plot', traces, {
+    paper_bgcolor: css('--surface'), plot_bgcolor: css('--surface'), margin: {l: 56, r: 16, t: 12, b: 48},
+    xaxis: axis(`PC${a + 1} (${(D.ve[a] * 100).toFixed(1)}%)`), yaxis: axis(`PC${b + 1} (${(D.ve[b] * 100).toFixed(1)}%)`),
+    legend: {orientation: 'h', y: 1.06, x: 0, font: {color: css('--ink2'), size: 12}},
+    hoverlabel: {bgcolor: css('--surface'), bordercolor: css('--axis'), font: {color: css('--ink'), size: 12}},
+    font: {family: 'system-ui, -apple-system, Segoe UI, sans-serif'},
+  }, {responsive: true, displaylogo: false});
+}
+
+const tb = document.getElementById('tb');
+const order = [...Array(n).keys()].filter(i => D.why[i] && D.why[i] !== 'low call rate').sort((x, y) => D.knn[y] - D.knn[x]);
+document.getElementById('flagnote').textContent =
+  `${order.length} dogs flagged. Score is the mean distance to the 5 nearest sequenced reference dogs in PC1–10; the cut-off (${D.thr}) is the 99.9th percentile of the reference dogs themselves. F extremes are judged within each source. Click a row to find the dog on the plot.`;
+const SN = Object.fromEntries(SRC.map(s => [s.k, s.name]));
+order.forEach(i => {
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td>${SN[D.src[i]]}</td><td>${D.id[i]}</td><td>${D.why[i]}</td><td class="num">${D.knn[i]}</td>
+    <td class="num">${D.F[i] ?? ''}</td><td class="num">${D.call[i]}</td><td class="num">${D.depth[i] || ''}</td>
+    <td>${D.breed[i] || ''}</td><td>${D.near[i]}</td>`;
+  tr.onclick = () => {
+    [...tb.children].forEach(r => r.classList.remove('sel')); tr.classList.add('sel');
+    const [a, b] = AX[ax];
+    Plotly.relayout('plot', {annotations: [{x: D.pc[i][a], y: D.pc[i][b], text: D.id[i], showarrow: true,
+      arrowcolor: css('--critical'), font: {color: css('--ink'), size: 12}, bgcolor: css('--surface')}]});
+  };
+  tb.appendChild(tr);
+});
+
+document.getElementById('hidelow').onchange = draw;
+document.getElementById('onlyflag').onchange = draw;
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+new MutationObserver(draw).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+draw();
+</script>
+</body>
+</html>

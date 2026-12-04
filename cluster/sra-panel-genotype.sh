@@ -6,7 +6,7 @@
 #               submissions are capped evenly (taking the first N spots would keep only the first chromosomes).
 #               Keeps sra_panel/<BS>.panel_sites.bcf  GT:DP:GQ at every panel v2 site (ref_panel_v2/sites/<chr>.tsv.gz,
 #               alleles forced to the panel's), sra_panel/<BS>.panel.tsv.gz (breed-panel sites, as sra-full-genotype.sh)
-#               and sra_slices/<BS>.bam (candidate-gene reads).
+#               and sra_slices/<BS>.bam (candidate-gene reads). Every role also keeps sra_mtY/<BS>.bam (chrM + chrY reads).
 #   role=test:  full depth, no cap; keeps sra_full/<BS>.g.vcf.gz (truth for scoring) and a ~1x random subsample
 #               scratch/panel_test/sra/<BS>/lowpass.bam for imputation tests. Test dogs never enter a panel.
 # Rows (analysis/imputation_panel/pilot_v3_dogs.tsv): biosample group breed role depth_x bases runs(comma)
@@ -43,18 +43,42 @@ LTMP=$(mktemp -d "${TMPDIR:-/tmp}/sra_${bs}.XXXXXX") || { echo "SRAPANEL-FAIL $b
 trap 'kill $HB 2>/dev/null; rm -rf "$LOCK" "$LTMP"' EXIT
 # A failed task drops its downloads and partial BAMs (a failed task kept ~30 GB each; 163 of them filled 4.7 TB),
 # keeping only a finished markdup.bam, which a rerun resumes from.
-fail() { echo "SRAPANEL-FAIL $bs $group: $1"; rm -rf "$OUT/sra" "$OUT/tmp" "$OUT"/tmp_sort* "$OUT"/markdup.bam.tmp* "$LTMP"/*; exit 1; }
+fail() { echo "SRAPANEL-FAIL $bs $group: $1"; rm -rf "$OUT/sra" "$OUT/ena" "$OUT/tmp" "$OUT"/tmp_sort* "$OUT"/markdup.bam.tmp* "$LTMP"/*; exit 1; }
 t0=$(date +%s); echo "[$(date +%T)] $bs $group ($breed) role=$role ${depth}x runs=$runs on $(hostname)"
 
 # Fraction of read pairs to keep: CAP_X over the raw depth (bases / 2.48 Gb); test dogs keep everything.
 keep=1
 [ "$role" = panel ] && keep=$(awk -v b="$bases" -v c="$CAP_X" 'BEGIN{k=c*2.48e9/b; if(k>1)k=1; printf "%.5f", k}')
 
+# ENA mirror for runs NCBI no longer serves ("failed to resolve accession"; 4 dogs of PRJEB16012, Nov 2026).
+ena_report() { curl -sS --retry 5 --retry-connrefused --retry-delay 30 \
+  "https://www.ebi.ac.uk/ena/portal/api/filereport?accession=$1&result=read_run&fields=$2&format=tsv" | awk -F'\t' 'NR==2{print $2}'; }
+# Download the run's FASTQ from ENA to $OUT/ena (resumable), then print it in fastq-dump's interleaved format
+# (@run.N/1, @run.N/2) so the pairing step below treats it like any SRA run.
+ena_fastq() {
+  local r=$1 urls f1 f2 f
+  urls=$(ena_report "$r" fastq_ftp | tr ';' '\n'); [ -n "$urls" ] || return 1
+  f1=$(grep "_1\.fastq\.gz$" <<< "$urls"); f2=$(grep "_2\.fastq\.gz$" <<< "$urls")
+  mkdir -p "$OUT/ena"
+  for f in ${f1:-$urls} $f2; do
+    curl -sS --retry 10 --retry-connrefused --retry-delay 60 -C - -o "$OUT/ena/$(basename $f)" "http://$f" || return 1
+    gzip -t "$OUT/ena/$(basename $f)" || return 1
+  done
+  if [ -n "$f1" ] && [ -n "$f2" ]; then
+    paste <(gunzip -c "$OUT/ena/$(basename $f1)" | paste - - - -) <(gunzip -c "$OUT/ena/$(basename $f2)" | paste - - - -) \
+      | awk -F'\t' -v r="$r" '{n++; print "@" r "." n "/1\n" $2 "\n+\n" $4 "\n@" r "." n "/2\n" $6 "\n+\n" $8}'
+  else
+    gunzip -c "$OUT/ena/$(basename $(head -1 <<< "$urls"))" | awk -v r="$r" 'NR%4==1{n++; print "@" r "." n "/1"; next} NR%4==3{print "+"; next} {print}'
+  fi
+  rm -rf "$OUT/ena"
+}
+
 # Paired runs only when the sample has any (a few PAIRED submissions store each mate as its own spot: align those
 # single-end, as sra-full-genotype.sh does).
 pe=0; use=()
 for r in ${runs//,/ }; do
-  p=$(fastq-dump -X 1000 --split-spot -Z "$r" 2>/dev/null | awk 'END{print (NR/4 > 1500) ? 1 : 0}')
+  p=$(fastq-dump -X 1000 --split-spot -Z "$r" 2>/dev/null | awk 'END{print (NR/4 > 1500) ? 1 : (NR ? 0 : "x")}')
+  [ "$p" = x ] && p=$(ena_report "$r" library_layout | awk '{print ($1 == "PAIRED") ? 1 : 0}')
   [ "$p" = 1 ] && pe=1
   use+=("$r:$p")
 done
@@ -88,9 +112,25 @@ if [ ! -s "$OUT/markdup.bam" ]; then
       left=$(( left - $(awk -v pe="$pe" '{printf "%d", $1/(pe?2:1)}' "$OUT/n.$r") ))
       continue
     fi
-    prefetch --max-size 400G -O "$OUT/sra" "$r" >/dev/null 2>>"$OUT/prefetch.log" || { echo "prefetch $r failed" >&2; exit 3; }
-    fasterq-dump --split-spot --stdout -e 2 -t "$LTMP/fqd" --seq-defline '@$ac.$si/$ri' --qual-defline '+' \
-        "$OUT/sra/$r/$r.sra" 2>>"$OUT/fqd.log" || { echo "fasterq-dump $r failed" >&2; exit 4; }
+    if ! prefetch --max-size 400G -O "$OUT/sra" "$r" >/dev/null 2>>"$OUT/prefetch.log"; then
+      echo "[$(date +%T)] prefetch $r failed, trying the ENA mirror" >&2
+      ena_fastq "$r" || { echo "ENA download of $r failed" >&2; exit 3; }
+      continue
+    fi
+    # prefetch saves some runs as <run>.sralite (reduced-quality format), not <run>.sra: both tools failed with
+    # "cannot be opened as database" when given the .sra path that did not exist (exit 3; Nov 2026).
+    sf=""; for x in "$OUT/sra/$r/$r.sra" "$OUT/sra/$r/$r.sralite"; do [ -s "$x" ] && { sf=$x; break; }; done
+    [ -n "$sf" ] || { echo "prefetch $r left no .sra/.sralite: $(ls "$OUT/sra/$r" 2>/dev/null | tr '\n' ' ')" >&2; exit 3; }
+    # fasterq-dump refuses to start ("disk-limit exeeded!") when node-local $TMPDIR is smaller than its temp-file
+    # estimate (218 dogs failed this way, Nov 2026). Then stream the local .sra with fastq-dump: slower, no temp files.
+    if fasterq-dump --size-check only -t "$LTMP/fqd" "$sf" >/dev/null 2>>"$OUT/fqd.log"; then
+      fasterq-dump --split-spot --stdout -e 2 -t "$LTMP/fqd" --seq-defline '@$ac.$si/$ri' --qual-defline '+' \
+          "$sf" 2>>"$OUT/fqd.log" || { echo "fasterq-dump $r failed" >&2; exit 4; }
+    else
+      echo "[$(date +%T)] $r: node-local scratch too small for fasterq-dump ($(df -h --output=avail "$LTMP" | tail -1 | tr -d ' ') free), streaming with fastq-dump" >&2
+      fastq-dump --split-spot -Z --defline-seq '@$ac.$si/$ri' --defline-qual '+' "$sf" 2>>"$OUT/fqd.log" \
+        || { echo "fastq-dump (local) $r failed" >&2; exit 4; }
+    fi
     rm -rf "$OUT/sra/$r" "$LTMP/fqd"
   done \
   | awk -v pe="$pe" -v keep="$keep" 'BEGIN{srand(11)}
@@ -148,6 +188,11 @@ if [ -s "$SLICES" ]; then
   samtools view -@ "$NP" -b -L "$SLICES" -o "sra_slices/$bs.bam.tmp" "$OUT/markdup.bam" \
     && samtools index "sra_slices/$bs.bam.tmp" "sra_slices/$bs.bam.bai" && mv "sra_slices/$bs.bam.tmp" "sra_slices/$bs.bam" || fail slice
 fi
+# Maternal and paternal lines: every primary read on chrM (any MAPQ; canFam4's NUMTs leave most true mito reads
+# at MAPQ < 20, so they must be remapped to chrM alone before calling, as stage 6d does) and on chrY.
+mkdir -p sra_mtY
+samtools view -@ "$NP" -b -F 0x904 -o "sra_mtY/$bs.bam.tmp" "$OUT/markdup.bam" chrM chrY \
+  && samtools index "sra_mtY/$bs.bam.tmp" "sra_mtY/$bs.bam.bai" && mv "sra_mtY/$bs.bam.tmp" "sra_mtY/$bs.bam" || fail mtY
 echo -e "$bs\t$group\t$breed\t$role\traw=${depth}x\tmapped=${mdp}x\t$out\tmin=$(( ($(date +%s)-t0)/60 ))" > "$DONE"
 rm -rf "$OUT"
 echo "SRAPANEL-DONE $(cat "$DONE")"
