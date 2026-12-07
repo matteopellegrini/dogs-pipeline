@@ -17,6 +17,7 @@ studies differ in library and GC behaviour, and most wolf studies sequenced only
 are merged into regions and annotated with genes. Each genome then gets a wolf-likeness score over those regions,
 (CN - dog mean) / (wolf mean - dog mean) averaged, as an ancestry check that does not use SNPs.
 
+Genomes the panel manifest dropped only as duplicates of a Dog10K genome are counted once (see dup_keep).
 Writes OUT_DIR/{cn100k.npz, genome_qc.tsv, bin_stats.tsv.gz, dogwolf_regions.tsv, genome_scores.tsv, group_scores.tsv}.
 """
 import ast, csv, glob, gzip, json, re, sys, collections
@@ -66,9 +67,43 @@ def cat(bs):
     return 'dog', g
 
 
-lab = [cat(b) for b in ids]
+# Genomes the panel manifest dropped as "duplicate:<ID>" (one copy per individual for imputation) are the only copy
+# with read depth when <ID> is a Dog10K genome (Dog10K gives genotypes, not depth). Count such a genome once: when its
+# original is not itself a kept genome here, and only the deepest copy per original. Labels come from the original ID.
+VILL = {'LR': 'Liberia', 'AF': 'Afghanistan', 'IR': 'Iran', 'KE': 'Kenya', 'AZ': 'Azerbaijan', 'PF': 'French Polynesia',
+        'FJ': 'Fiji', 'CG': 'Congo', 'KH': 'Cambodia', 'MX': 'Mexico', 'CR': 'Costa Rica', 'BZ': 'Belize', 'AK': 'Alaska',
+        'BG': 'Bangladesh', 'PH': 'Philippines', 'CU': 'Cuba', 'CN': 'China', 'MM': 'Myanmar', 'TH': 'Thailand'}
+idset = set(ids)
+dup_of = {}
+for b in ids:
+    m = man.get(b, {})
+    if m.get('decision') == 'drop' and m.get('reason', '').startswith('duplicate:'):
+        t = m['reason'].split(':', 1)[1].split(',')[0].strip()
+        if not (t in idset and man.get(t, {}).get('decision') == 'keep'):
+            dup_of[b] = t
+best = {}
+for b, t in dup_of.items():
+    d = float(np.nanmedian(M[ids.index(b)]))
+    if t not in best or d > best[t][1]:
+        best[t] = (b, d)
+dup_keep = {b for b, _ in best.values()}
+
+
+def cat2(bs):
+    k, g = cat(bs)
+    t = dup_of.get(bs)
+    if t and bs in dup_keep:
+        if k == 'wolf' and g == 'UNKNOWN':
+            g = region.get(t, 'UNKNOWN')
+        elif k == 'village' and t.startswith('VILL'):
+            g = 'VILLAGE:' + VILL.get(t[4:6], t[4:6])
+    return k, g
+
+
+lab = [cat2(b) for b in ids]
 kind = np.array([c for c, _ in lab]); grp = np.array([g for _, g in lab])
-keep = np.array([man.get(b, {}).get('decision') == 'keep' or kind[i] == 'coyote' for i, b in enumerate(ids)])
+keep = np.array([man.get(b, {}).get('decision') == 'keep' or b in dup_keep or kind[i] == 'coyote' for i, b in enumerate(ids)])
+log(f'duplicate-dropped genomes counted once: {len(dup_keep)} (of {len(dup_of)} whose original has no depth here)')
 project = np.array([proj.get(b, '?').split(',')[0] for b in ids])
 
 # ---- GC per bin --------------------------------------------------------------------------------------------------
