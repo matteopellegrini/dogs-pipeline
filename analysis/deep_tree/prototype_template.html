@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deep ancestry tree — prototype</title>
+<style>
+  :root {
+    --ink: #1f2430; --ink2: #5b6272; --ink3: #9aa1ae; --line: #c9ced8; --bg: #ffffff; --panel: #f6f7f9;
+    --wolf: #6b7280; --jp: #b45309; --ancient: #0f766e; --village: #7c8597;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #e8eaef; --ink2: #b3b9c5; --ink3: #6f7684; --line: #3a404c; --bg: #14171d; --panel: #1c2027;
+      --wolf: #9ca3af; --jp: #f59e0b; --ancient: #2dd4bf; --village: #8b93a3; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; text-wrap: balance; }
+  .lede { color: var(--ink2); margin: 0 0 14px; max-width: 62ch; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  select, button { font: inherit; font-size: 14px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  button[aria-pressed="true"] { border-color: var(--ink2); }
+  .tree-wrap { position: relative; width: 100%; aspect-ratio: 1 / 1; touch-action: none; overflow: hidden; border-radius: 12px; background: var(--panel); }
+  svg { width: 100%; height: 100%; display: block; cursor: grab; }
+  .edge { fill: none; stroke: var(--line); stroke-width: 1.1; }
+  .leaf-label { font-size: 7px; fill: var(--ink3); }
+  .leaf-label.wolf { fill: var(--wolf); font-style: italic; font-weight: 600; font-size: 9px; }
+  .leaf-label.jpwolf { fill: var(--jp); font-style: italic; font-weight: 700; font-size: 11px; }
+  .leaf-label.ancient { fill: var(--ancient); font-weight: 700; font-size: 9px; }
+  .leaf-label.hl { font-weight: 700; font-size: 12px; }
+  .clade-arc { fill: none; stroke-width: 5; stroke-linecap: butt; }
+  .clade-name { paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; font-size: 12px; font-weight: 600; fill: var(--ink2); letter-spacing: .02em; }
+  .caption { min-height: 1.5em; color: var(--ink2); font-size: 14px; margin: 8px 2px; }
+  .legend { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 16px; margin: 12px 0; padding: 0; list-style: none; }
+  .legend li { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+  .sw { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+  .pct { margin-left: auto; color: var(--ink2); font-variant-numeric: tabular-nums; }
+  .key { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--ink2); margin-top: 4px; }
+  .key span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  .story { margin-top: 18px; padding: 14px 16px; background: var(--panel); border-radius: 12px; }
+  .story h2 { font-size: 16px; margin: 0 0 6px; }
+  .story p { margin: 0 0 8px; color: var(--ink2); max-width: 66ch; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Where <span id="dogname">your dog</span> sits on the dog family tree</h1>
+  <p class="lede">Every breed and village-dog population we test against, plus dingoes, New Guinea singing dogs and the wolves closest to dogs, on one tree built from their DNA. The branches leading to your dog's breeds are coloured.</p>
+  <div class="controls">
+    <label>Example dog <select id="dogsel"></select></label>
+    <button id="names" aria-pressed="false">Show all breed names</button>
+    <button id="reset">Reset zoom</button>
+  </div>
+  <div class="tree-wrap"><svg id="svg" viewBox="-560 -560 1120 1120" role="img" aria-label="Circular family tree of dog breeds"></svg></div>
+  <div class="caption" id="cap">Tap or hover a branch tip to see its name. Pinch or scroll to zoom.</div>
+  <ul class="legend" id="legend"></ul>
+  <div class="key">
+    <span style="--c: var(--jp)">Japanese wolf (extinct)</span>
+    <span style="--c: var(--wolf)">Gray wolves</span>
+    <span style="--c: var(--ancient)">Dingo &amp; New Guinea singing dog</span>
+    <span style="--c: var(--village)">Village dogs</span>
+  </div>
+  <div class="story">
+    <h2>Reading the tree</h2>
+    <p>The centre is the wolf ancestor of all dogs. Branches split outward; breeds that share a branch share recent ancestry. Of all the wolves sequenced so far, the extinct Japanese wolf is the closest relative of dogs, so its branch sits right next to the base of the dog tree.</p>
+    <p>Dingoes and New Guinea singing dogs branch with East Asian dogs: they descend from dogs that travelled with people into Southeast Asia and Oceania thousands of years ago.</p>
+  </div>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const COLORS = ['#6366f1', '#f59e0b', '#10b981', '#ef4444', '#3b82f6', '#8b5cf6', '#f97316', '#14b8a6', '#ec4899', '#84cc16'];
+const NS = 'http://www.w3.org/2000/svg';
+const svg = document.getElementById('svg');
+const R_LEAF = 400, R_LABEL = 412, R_CLADE = 372;
+const root = DATA.tree;
+
+// layout: leaf order (DFS), height (edges to deepest leaf), angle, radius
+const leaves = [];
+(function walk(n, parent) {
+  n.parent = parent;
+  if (n.ch) { n.ch.forEach(c => walk(c, n)); n.h = 1 + Math.max(...n.ch.map(c => c.h)); }
+  else { n.h = 0; leaves.push(n); }
+})(root, null);
+const H = root.h;
+const GAP = 0.04;               // small wedge left open at the top
+// wild and ancient lineages get extra room so their names never collide
+const wgt = l => (l.k === 'breed' || l.k === 'village') ? 1 : 3.2;
+const totW = leaves.reduce((s, l) => s + wgt(l), 0);
+let accW = 0;
+leaves.forEach(l => { const w = wgt(l); l.a = -Math.PI / 2 + GAP / 2 + (2 * Math.PI - GAP) * (accW + w / 2) / totW; l.step = (2 * Math.PI - GAP) * w / totW; accW += w; });
+(function ang(n) { if (n.ch) { n.ch.forEach(ang); n.a = (n.ch[0].a + n.ch[n.ch.length - 1].a) / 2; } })(root);
+// radius: cladogram with leaves aligned; sqrt spacing keeps the crowded outer levels apart
+// radius: internal nodes by genetic distance from the root (compressed), tips aligned on the ring
+(function dist(n, d0) { n.d = d0; if (n.ch) n.ch.forEach(c => dist(c, d0 + (c.l || 0))); })(root, 0);
+const dmax = Math.max(...(function inner(n) { return n.ch ? [n.d, ...n.ch.flatMap(inner)] : []; })(root));
+// mix of true distance and distance rank: keeps the deep wolf/dog splits honest and spreads the crowded breed splits
+const innerD = (function inner(n) { return n.ch ? [n.d, ...n.ch.flatMap(inner)] : []; })(root).sort((a, b) => a - b);
+const rankOf = d => { let lo = 0, hi = innerD.length; while (lo < hi) { const m = (lo + hi) >> 1; innerD[m] < d ? lo = m + 1 : hi = m; } return lo / (innerD.length - 1); };
+(function rad(n) { n.r = n.ch ? 30 + (R_LEAF * 0.95 - 30) * (0.25 * Math.sqrt(n.d / dmax) + 0.75 * rankOf(n.d)) : R_LEAF; if (n.ch) n.ch.forEach(rad); })(root);
+root.r = 0;
+const pt = (r, a) => [r * Math.cos(a), r * Math.sin(a)];
+function arc(r, a0, a1) {
+  const [x0, y0] = pt(r, a0), [x1, y1] = pt(r, a1);
+  return `M${x0.toFixed(1)},${y0.toFixed(1)}A${r},${r} 0 ${Math.abs(a1 - a0) > Math.PI ? 1 : 0} ${a1 > a0 ? 1 : 0} ${x1.toFixed(1)},${y1.toFixed(1)}`;
+}
+function el(tag, attrs, parent) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); (parent || svg).appendChild(e); return e; }
+
+const gZoom = el('g', {});
+const gClades = el('g', {}, gZoom);
+const gEdges = el('g', {}, gZoom), gHL = el('g', {}, gZoom), gLabels = el('g', {}, gZoom), gMarks = el('g', {}, gZoom);
+// base edges
+let d = '';
+(function edges(n) {
+  if (!n.ch) return;
+  const amin = n.ch[0].a, amax = n.ch[n.ch.length - 1].a;
+  d += arc(n.r, amin, amax);
+  n.ch.forEach(c => { const [x0, y0] = pt(n.r, c.a), [x1, y1] = pt(c.r, c.a); d += `M${x0.toFixed(1)},${y0.toFixed(1)}L${x1.toFixed(1)},${y1.toFixed(1)}`; edges(c); });
+})(root);
+el('path', { d, class: 'edge' }, gEdges);
+
+// labels
+function placeLabel(t, a, r) {
+  const deg = a * 180 / Math.PI, flip = Math.cos(a) < 0; const [x, y] = pt(r, a);
+  t.setAttribute('x', x.toFixed(1)); t.setAttribute('y', y.toFixed(1)); t.setAttribute('text-anchor', flip ? 'end' : 'start');
+  t.setAttribute('transform', `rotate(${flip ? deg + 180 : deg} ${x.toFixed(1)} ${y.toFixed(1)})`);
+}
+const labelEls = new Map();
+leaves.forEach(l => {
+  const deg = l.a * 180 / Math.PI, flip = Math.cos(l.a) < 0;
+  const [x, y] = pt(R_LABEL, l.a);
+  const t = el('text', { x: x.toFixed(1), y: y.toFixed(1), class: 'leaf-label ' + l.k, 'dominant-baseline': 'middle',
+    'text-anchor': flip ? 'end' : 'start', transform: `rotate(${flip ? deg + 180 : deg} ${x.toFixed(1)} ${y.toFixed(1)})` }, gLabels);
+  t.textContent = l.n;
+  t.dataset.always = (l.k !== 'breed' && l.k !== 'village') ? '1' : '0';
+  labelEls.set(l, t);
+  // generous invisible hit target along the radial tip
+  const [hx, hy] = pt(R_LEAF - 8, l.a), [hx2, hy2] = pt(R_LABEL + 90, l.a);
+  const hit = el('line', { x1: hx, y1: hy, x2: hx2, y2: hy2, stroke: 'transparent', 'stroke-width': 7 }, gMarks);
+  const show = () => { document.getElementById('cap').textContent = l.n + (curParts[l.c] ? ` — ${pctText(curParts[l.c])} of ${curDog.label}` : ''); };
+  hit.addEventListener('mouseenter', show); hit.addEventListener('click', show);
+});
+// clade bands + curved names
+const byCodeAll = new Map(leaves.map(l => [l.c, l]));
+const cladeName = [];
+(DATA.clades || []).forEach((c, i) => {
+  const as = c.members.map(m => byCodeAll.get(m)).filter(Boolean).map(l => l.a);
+  if (!as.length) return;
+  const mem = c.members.map(m => byCodeAll.get(m)).filter(Boolean);
+  const a0 = Math.min(...mem.map(l => l.a - l.step * 0.42)), a1 = Math.max(...mem.map(l => l.a + l.step * 0.42));
+  el('path', { d: arc(R_LEAF + 4, a0, a1), class: 'clade-arc', stroke: i % 2 ? 'var(--ink3)' : 'var(--ink2)' }, gClades);
+  if ((a1 - a0) * R_CLADE < c.name.length * 5.9 + 6) return;   // no room for the name: the band alone marks it
+  const mid = (a0 + a1) / 2, bottom = Math.sin(mid) > 0.05;
+  const id = 'cl' + i;
+  el('path', { id, d: bottom ? arc(R_CLADE, a1, a0) : arc(R_CLADE, a0, a1), fill: 'none' }, gClades);
+  const t = el('text', { class: 'clade-name', 'text-anchor': 'middle', 'dominant-baseline': bottom ? 'hanging' : 'auto' }, gClades);
+  const tp = el('textPath', { href: '#' + id, startOffset: '50%' }, t);
+  tp.textContent = c.name; cladeName.push(t);
+});
+// Japanese wolf callout
+const jp = leaves.find(l => l.k === 'jpwolf');
+if (jp) { const [x, y] = pt(R_LEAF, jp.a); el('circle', { cx: x, cy: y, r: 5, fill: 'var(--jp)' }, gMarks); }
+el('circle', { cx: 0, cy: 0, r: 4, fill: 'var(--ink2)' }, gMarks);
+
+let showAll = false;
+function applyLabelMode() {
+  labelEls.forEach((t, l) => {
+    const hl = !!curParts[l.c] && curParts[l.c] >= 0.01;
+    t.style.display = (showAll || hl || t.dataset.always === '1') ? '' : 'none';
+  });
+}
+document.getElementById('names').onclick = e => { showAll = !showAll; e.target.setAttribute('aria-pressed', showAll); e.target.textContent = showAll ? 'Hide breed names' : 'Show all breed names'; applyLabelMode(); };
+
+const pctText = p => p >= 0.995 ? '100%' : (p * 100 >= 10 ? Math.round(p * 100) : (p * 100).toFixed(1)) + '%';
+let curDog = null, curParts = {};
+function highlight(dog) {
+  curDog = dog; curParts = dog.parts;
+  gHL.innerHTML = '';
+  labelEls.forEach((t, l) => { t.classList.remove('hl'); t.style.fill = ''; placeLabel(t, l.a, R_LABEL); });
+  const parts = Object.entries(dog.parts).filter(([, p]) => p >= 0.01).sort((a, b) => b[1] - a[1]);
+  const byCode = new Map(leaves.map(l => [l.c, l]));
+  const legend = document.getElementById('legend'); legend.innerHTML = '';
+  // thickest first so thin paths stay visible on shared trunk
+  parts.forEach(([code, p], i) => {
+    const l = byCode.get(code); const color = COLORS[i % COLORS.length];
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="sw" style="background:${color}"></span><span></span><span class="pct">${pctText(p)}</span>`;
+    li.children[1].textContent = l ? l.n : code; legend.appendChild(li);
+    if (!l) return;
+    let pd = '', n = l;
+    while (n.parent) {
+      const P = n.parent; const [x0, y0] = pt(P.r, n.a), [x1, y1] = pt(n.r, n.a);
+      pd += `M${x0.toFixed(1)},${y0.toFixed(1)}L${x1.toFixed(1)},${y1.toFixed(1)}` + arc(P.r, n.a, P.a);
+      n = P;
+    }
+    el('path', { d: pd, fill: 'none', stroke: color, 'stroke-width': (1.8 + 7 * Math.sqrt(p)).toFixed(1), 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: 0.9 }, gHL);
+    const [x, y] = pt(R_LEAF, l.a);
+    el('circle', { cx: x, cy: y, r: (3 + 9 * Math.sqrt(p)).toFixed(1), fill: color, stroke: 'var(--bg)', 'stroke-width': 1.5 }, gHL);
+    const t = labelEls.get(l); t.classList.add('hl'); t.style.fill = color;
+  });
+  // push apart highlighted labels that would overlap
+  const hls = [...labelEls.entries()].filter(([l]) => (curParts[l.c] || 0) >= 0.01).sort((a, b) => a[0].a - b[0].a);
+  const minSep = 15 / R_LABEL;
+  const pos = hls.map(([l]) => l.a);
+  for (let it = 0; it < 40; it++) for (let i = 1; i < pos.length; i++) {
+    const gap = pos[i] - pos[i - 1];
+    if (gap < minSep) { const push = (minSep - gap) / 2; pos[i - 1] -= push; pos[i] += push; }
+  }
+  hls.forEach(([l, t], i) => placeLabel(t, pos[i], R_LABEL + (Math.abs(pos[i] - l.a) > 0.002 ? 6 : 0)));
+  document.getElementById('dogname').textContent = dog.label;
+  applyLabelMode();
+}
+const sel = document.getElementById('dogsel');
+DATA.dogs.forEach((dg, i) => { const o = document.createElement('option'); o.value = i; o.textContent = dg.label; sel.appendChild(o); });
+sel.onchange = () => highlight(DATA.dogs[+sel.value]);
+if (DATA.dogs.length) highlight(DATA.dogs[0]);
+
+// pan / zoom (wheel, drag, pinch)
+let vb = { x: -560, y: -560, w: 1120 };
+const setVB = () => svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.w}`);
+function zoomAt(cx, cy, f) {
+  const r = svg.getBoundingClientRect(); const px = vb.x + (cx - r.left) / r.width * vb.w, py = vb.y + (cy - r.top) / r.height * vb.w;
+  const w = Math.min(1120, Math.max(140, vb.w * f)); vb.x = px - (px - vb.x) * w / vb.w; vb.y = py - (py - vb.y) * w / vb.w; vb.w = w; setVB();
+}
+svg.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(e.deltaY * 0.0015)); }, { passive: false });
+const ptrs = new Map(); let pinch0 = null;
+svg.addEventListener('pointerdown', e => { ptrs.set(e.pointerId, e); svg.setPointerCapture(e.pointerId); });
+svg.addEventListener('pointermove', e => {
+  if (!ptrs.has(e.pointerId)) return;
+  const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, e);
+  const r = svg.getBoundingClientRect();
+  if (ptrs.size === 1) { vb.x -= (e.clientX - prev.clientX) / r.width * vb.w; vb.y -= (e.clientY - prev.clientY) / r.height * vb.w; setVB(); }
+  else if (ptrs.size === 2) {
+    const [a, b] = [...ptrs.values()]; const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (pinch0) zoomAt((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2, pinch0 / dist);
+    pinch0 = dist;
+  }
+});
+const up = e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch0 = null; };
+svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
+document.getElementById('reset').onclick = () => { vb = { x: -560, y: -560, w: 1120 }; setVB(); };
+</script>
+</body>
+</html>
