@@ -12,7 +12,7 @@ Cohort: per-bin median CN per category (OUT/bin_median.npz: also the high/low-co
 (mean over the gene's bins), 10 kb windows; dog vs wolf medians, Mann-Whitney p, coyote/dingo/Japanese-wolf medians,
 and a leave-one-wolf-project-out check for the strongest differences. Only autosomes are tested (chrX CN depends
 on sex). Positive control: AMY2B (canFam4 chr6:47,375,000-47,390,500; dogs carry 2-30 copies, wolves ~2).
-Genomes with noisy depth (MAD of good-bin CN > MAXMAD) are kept in cn1k but left out of all cohort statistics.
+Genomes with noisy depth (MAD of good-bin 1 kb CN > MAXMAD = 0.35; ~0.24 is the counting-noise floor at 10x) are kept in cn1k but left out of all cohort statistics.
 
   gene_cn.py SV_DIR SV_GENOMES STEP1_QC PROJ_CSV BINS_BED REF_FA GENES_JSON STEP1_REGIONS OUT_DIR
 """
@@ -26,7 +26,7 @@ import sv_labels
 SV, GEN, S1, PROJ, BED, REF, GENES, S1REG, OUT = sys.argv[1:10]
 os.makedirs(OUT, exist_ok=True)
 log = lambda *a: print(*a, file=sys.stderr, flush=True)
-MAXMAD, AMY = 0.25, ('chr6', 47_375_000, 47_390_500)
+MAXMAD, AMY = 0.35, ('chr6', 47_375_000, 47_390_500)
 AUTO = {f'chr{i}' for i in range(1, 39)}
 
 bed = pd.read_csv(BED, sep='\t', header=None, names=['c', 's', 'e'], dtype={'c': str, 's': np.int64, 'e': np.int64})
