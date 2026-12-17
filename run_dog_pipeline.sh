@@ -3664,6 +3664,40 @@ try:
                 'n_dogs': _bm['n_dogs'], 'replaces': _bm['replaces']}
         print("  DAP behaviour: " + ", ".join(f"{_k} {_v['chance_above']:.0f}/{_v['base_rate']:.0f}"
                                               for _k, _v in dap_behavior['traits'].items()))
+        # Behaviour dimensions (analysis/behavior_dap/pls/export_dimensions.py, 2026-12-17): survey-item
+        # combinations chosen to be as predictable from ancestry as possible (held-out r 0.25-0.43,
+        # vs 0.18-0.31 for the single traits above). Same scoring arithmetic; optional model file.
+        try:
+            with open("$REF_JSON/behavior_dims_model.json") as _f:
+                _BDD = json.load(_f)
+            _dgi = {_g: _i for _i, _g in enumerate(_BDD['groups'])}
+            _dcomp = {}
+            for _r in (_brb.get('breed_composition_raw') or _brb.get('breed_composition') or []):
+                _g = _BDD['pool'].get(_r['breed'], _r['breed'])
+                if _g in _dgi and float(_r['proportion']) > 0:
+                    _dcomp[_g] = _dcomp.get(_g, 0.0) + float(_r['proportion'])
+            _dtot = sum(_dcomp.values())
+            if _dtot >= 0.5:
+                dap_behavior['dimensions'] = {}
+                dap_behavior['dimensions_model'] = _BDD['model']
+                for _dk, _dm in _BDD['dimensions'].items():
+                    _ds = (_dm['intercept'] + _dm['male'] * _bmale
+                           + sum(_p * _dm['group_dev'][_dgi[_g]] for _g, _p in _dcomp.items()) / _dtot)
+                    _dp = 100.0 / (1.0 + np.exp(-(_dm['cal_a'] + _dm['cal_b'] * _ds)))
+                    dap_behavior['dimensions'][_dk] = {
+                        'display': _dm['display'], 'blurb': _dm['blurb'], 'phrase': _dm['phrase'],
+                        'high_label': _dm['high_label'], 'low_label': _dm['low_label'],
+                        'score': round(float(_ds), 4), 'chance_above': round(float(_dp), 1),
+                        'base_rate': round(100.0 * _dm['base_rate_above'], 1),
+                        'cv_r': _dm['cv_r'], 'cv_r_mixed': _dm['cv_r_mixed'], 'n_dogs': _dm['n_dogs'],
+                        'breeds_high': [_b for _b, _ in _dm['breeds_high']],
+                        'breeds_low': [_b for _b, _ in _dm['breeds_low']]}
+                print("  DAP behaviour dimensions: " + ", ".join(
+                    f"{_k} {_v['chance_above']:.0f}/{_v['base_rate']:.0f}" for _k, _v in dap_behavior['dimensions'].items()))
+        except FileNotFoundError:
+            pass
+        except Exception as _e:
+            print(f"  DAP behaviour dimensions unavailable ({_e})")
     else:
         print(f"  DAP behaviour: skipped (only {_btot:.0%} of ancestry in model labels)")
 except Exception as _e:
