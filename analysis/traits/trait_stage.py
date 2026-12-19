@@ -13,8 +13,9 @@ Genotyping engines (chosen per locus by its `type`):
                       indels are read from CIGAR at the position.
   ins (structural)    reads carrying an insertion of ~len at the breakpoint OR
                       soft-clipped at it, vs reads spanning it cleanly.
-  cnv_dup / cnv_del   mean depth over the event vs the flanks (BAM), copy-number
-                      ratio -> 1.0 normal, ~1.5 het dup, ~0.5 het del, ~0 hom del.
+  cnv_dup / cnv_del   reads in the event vs the median of event-sized windows over +-1 Mb (BAM);
+                      negative-binomial likelihood of 2/3/4 (dup) or 2/1/0 (del) copies with the
+                      kit's own overdispersion; no call unless one state wins by >= 100:1.
   panel_v3            the dog's Panel v3 call for catalogue `site_id`, read from
                       omia_result.json (--omia), so a trait card and the health
                       report never disagree (FGF4 retrogenes, hair ridge, SGK3).
@@ -103,18 +104,71 @@ def cigar_indel_counts(bam, chrom, pos, kind, length, tol=None):
     return n_event, n_span
 
 
-def region_depth(bam, chrom, start, end):
-    n = bam.count(chrom, start, end, read_callback=lambda r: r.mapping_quality >= MIN_MQ and not r.is_duplicate and not r.is_secondary)
-    return n / max(1, end - start)
+# Copy-number calls by read depth (2026-12-18). The old engine (cnv_ratio) compared the event with two 20-kb flanks and
+# called on fixed ratio cut-offs; on shallow, clumpy kits the flanks sat on read pile-ups and a 4-kb event with
+# a handful of reads became a homozygous SLC45A2 deletion ("Likely albino") in pit bulls and a Great Pyrenees.
+# Now: the dog's own baseline is the median read count of event-sized windows across +-1 Mb (or 20 event
+# lengths), the window-to-window spread gives the kit's overdispersion, and a copy state is called only when
+# its negative-binomial likelihood beats every other state by CNV_MIN_LR; else a partly resolved call (below)
+# or no call (not resolvable).
+CNV_MIN_EXP_READS = 10     # expected reads in the event at two copies (the median window), else no call
+CNV_MIN_LR = 100           # best copy state vs each other state
+CNV_HOM_DEL_FLOOR = 0.05   # reads still mapping into a homozygous deletion (mismapping), fraction of 2 copies
+CNV_NULL_SPAN = 1_000_000  # baseline windows this far each side (at least 20 event lengths)
 
 
-def cnv_ratio(bam, chrom, start, end, flank=None):
-    flank = flank or max(20000, end - start)
-    inside = region_depth(bam, chrom, start, end)
-    left = region_depth(bam, chrom, max(0, start - flank), start)
-    right = region_depth(bam, chrom, end, end + flank)
-    base = (left + right) / 2
-    return (inside / base if base > 0 else None), inside, base
+def nb_logpmf(n, mu, phi):
+    if phi < 1e-6:
+        return n * math.log(mu) - mu - math.lgamma(n + 1)
+    r = 1.0 / phi
+    return (math.lgamma(n + r) - math.lgamma(r) - math.lgamma(n + 1)
+            + r * math.log(r / (r + mu)) + n * math.log(mu / (r + mu)))
+
+
+def cnv_depth_call(bam, chrom, start, end, kind):
+    """-> dict(n_alt, source, confidence, evidence) for a cnv_del / cnv_dup event in [start, end)."""
+    L = end - start
+    span = max(CNV_NULL_SPAN, 20 * L)
+    clen = bam.get_reference_length(chrom)
+    lo, hi = max(0, start - span), min(clen, end + span)
+    starts = np.fromiter((r.reference_start for r in bam.fetch(chrom, lo, hi)
+                          if r.mapping_quality >= MIN_MQ and not r.is_duplicate and not r.is_secondary
+                          and not r.is_supplementary), dtype=np.int64)
+    n_in = int(((starts >= start) & (starts < end)).sum())
+    # event-sized windows tiled outward from the event, skipping one event length either side of it
+    edges = [s for s in range(start - 2 * L, lo - 1, -L)][::-1] + [s for s in range(end + L, hi - L + 1, L)]
+    starts.sort()
+    e0 = np.array(edges, dtype=np.int64)
+    counts = (np.searchsorted(starts, e0 + L) - np.searchsorted(starts, e0)).astype(float)
+    ev = {'reads_inside': n_in, 'null_windows': int(len(counts))}
+    if len(counts) < 10:
+        return dict(n_alt=None, source='insufficient coverage', confidence='none', evidence=ev)
+    lam = float(np.median(counts))
+    mad = float(np.median(np.abs(counts - lam))) * 1.4826
+    phi = max(0.0, (mad ** 2 - lam) / lam ** 2) if lam > 0 else 0.0
+    ev.update({'expected_reads': round(lam, 1), 'dispersion': round(phi, 4),
+               'depth_ratio': round(n_in / lam, 2) if lam > 0 else None})
+    if lam < CNV_MIN_EXP_READS:
+        return dict(n_alt=None, source='insufficient coverage', confidence='none', evidence=ev)
+    rel = [1.0, 0.5, CNV_HOM_DEL_FLOOR] if kind == 'cnv_del' else [1.0, 1.5, 2.0]   # index = n_alt
+    ll = [nb_logpmf(n_in, lam * f, phi) for f in rel]
+    best = int(np.argmax(ll))
+    margin = min(ll[best] - x for i, x in enumerate(ll) if i != best) / math.log(10)
+    ev['log10_lr'] = round(margin, 1)
+    conf = 'high' if lam >= 300 else 'medium'
+    if margin >= math.log10(CNV_MIN_LR):
+        return dict(n_alt=best, source='read depth', confidence=conf, evidence=ev)
+    # Partly resolved (likelihood ratio of the best state in a group vs the rest): "at least one copy"
+    # ({1,2} vs {0}) or "not two copies" ({0,1} vs {2}) by CNV_MIN_LR, which cannot both hold without a full
+    # call. No copy number on the locus (n_alt None); n_alt_possible lets a dominant card say "has the variant"
+    # and a recessive card "not affected"; every other rule treats it as no call.
+    for grp, out in (([1, 2], 0), ([0, 1], 2)):
+        glr = (max(ll[i] for i in grp) - ll[out]) / math.log(10)
+        if glr >= math.log10(CNV_MIN_LR):
+            ev['log10_lr_group'] = round(glr, 1)
+            return dict(n_alt=None, n_alt_possible=grp, source='read depth (copy number partly resolved)',
+                        confidence=conf, evidence=ev)
+    return dict(n_alt=None, source='read depth (ambiguous at this depth)', confidence='none', evidence=ev)
 
 
 ZYGOSITY_N_ALT = {'ref/ref': 0, 'het': 1, 'ref/alt': 1, 'alt/ref': 1, 'alt/alt': 2}   # 'uncertain' -> no call
@@ -184,32 +238,33 @@ def call_locus(loc, bcf, bam, omia=None):
         return dict(n_alt=n_alt, source=f'reads ({tot})', confidence=conf, evidence={'event_reads': ne, 'spanning_reads': ns})
     if t in ('cnv_dup', 'cnv_del'):
         if bam is None: return dict(n_alt=None, source='no BAM', confidence='none', evidence={})
-        ratio, inside, base = cnv_ratio(bam, chrom, int(loc['start']), int(loc['end']))
-        if ratio is None or base * (int(loc['end']) - int(loc['start'])) < 30:
-            return dict(n_alt=None, source='insufficient coverage', confidence='none', evidence={'ratio': ratio})
-        if t == 'cnv_dup':
-            n_alt = 0 if ratio < 1.25 else (1 if ratio < 1.75 else 2)
-        else:
-            n_alt = 0 if ratio > 0.75 else (1 if ratio > 0.25 else 2)
-        conf = 'high' if base * (int(loc['end']) - int(loc['start'])) >= 300 else 'medium'
-        return dict(n_alt=n_alt, source='read depth', confidence=conf, evidence={'depth_ratio': round(ratio, 2), 'depth_inside': round(inside, 2), 'depth_flanks': round(base, 2)})
+        return cnv_depth_call(bam, chrom, int(loc['start']), int(loc['end']), t)
     return dict(n_alt=None, source='unsupported', confidence='none', evidence={})
 
 
 # ───────────────────────── trait interpretation rules ─────────────────────────
 def gstr(a, b): return f'{a}{b}'
 
+PARTLY = 'carrier status not resolvable at this sequencing depth'
+
+
 def rule_recessive(calls, allele_alt, allele_ref, pheno_alt2, pheno_carrier, pheno_ref, label_locus=None):
     """single-locus recessive (two alt copies -> phenotype)"""
     c = calls[0]
-    if c['n_alt'] is None: return None
+    if c['n_alt'] is None:
+        if c.get('n_alt_possible') == [0, 1]:        # two copies ruled out: not affected, carrier unknown
+            return f'{allele_ref}/?', f'{pheno_ref} ({PARTLY})', c['confidence']
+        return None
     g = [allele_alt] * c['n_alt'] + [allele_ref] * (2 - c['n_alt'])
     txt = pheno_alt2 if c['n_alt'] == 2 else (pheno_carrier if c['n_alt'] == 1 else pheno_ref)
     return ''.join(sorted(g)), txt, c['confidence']
 
 def rule_dominant(calls, allele_alt, allele_ref, pheno_any, pheno_ref):
     c = calls[0]
-    if c['n_alt'] is None: return None
+    if c['n_alt'] is None:
+        if c.get('n_alt_possible') == [1, 2]:        # at least one copy: the phenotype does not depend on which
+            return f'{allele_alt}/?', pheno_any, c['confidence']
+        return None
     g = [allele_alt] * c['n_alt'] + [allele_ref] * (2 - c['n_alt'])
     return ''.join(sorted(g)), (pheno_any if c['n_alt'] >= 1 else pheno_ref), c['confidence']
 
@@ -223,7 +278,13 @@ def rule_additive3(calls, allele_alt, allele_ref, p2, p1, p0):
 def interpret(trait, calls, ctx):
     tid = trait['id']; loci = trait['loci']
     known = [c for c in calls if c['n_alt'] is not None]
-    if not known: return None
+    if not known:
+        # a partly resolved copy-number call (n_alt_possible) on a single-locus recessive / dominant card
+        if len(calls) == 1 and calls[0].get('n_alt_possible') and (tid in ('albinism', 'eye_color')
+                                                                     or trait.get('rule') in ('recessive', 'dominant')):
+            known = calls
+        else:
+            return None
     conf = min((c['confidence'] for c in known), key=lambda x: ['none', 'low', 'medium', 'high'].index(x))
     if tid == 'coat_length':
         # any two long-coat alleles across the FGF5 variants -> long
@@ -306,6 +367,23 @@ def interpret(trait, calls, ctx):
     return None
 
 
+def trait_entry(tr, bcf, bam, omia, ctx):
+    """One trait card for traits_result.json (sets ctx['furnished'] when tr is the furnishings card)."""
+    calls = [dict(locus=l['id'], **call_locus(l, bcf, bam, omia)) for l in tr['loci']]
+    # a locus whose catalogue-reference call and reads disagree makes the whole trait not determined (the trait's
+    # other sites alone would otherwise give a definite answer)
+    res = None if any(c.get('source') == CONFLICT_SRC for c in calls) else interpret(tr, calls, ctx)
+    entry = {'id': tr['id'], 'name': tr['name'], 'group': tr['group'], 'gene': tr['gene'],
+             'description': tr.get('description', ''), 'loci': calls}
+    if res:
+        g, txt, conf = res
+        entry.update({'genotype': g, 'result': txt, 'confidence': conf, 'status': 'called'})
+        if tr['id'] == 'furnishings': ctx['furnished'] = g.count('F') >= 1
+    else:
+        entry.update({'genotype': None, 'result': 'Not resolvable at this sequencing depth', 'confidence': 'none', 'status': 'no_call'})
+    return entry
+
+
 def main():
     args = sys.argv[1:]; cat_path, out_path = args[:2]
     def opt(n): return args[args.index(n) + 1] if n in args else None
@@ -324,19 +402,7 @@ def main():
     # furnishings first: it modifies curl and shedding
     order = sorted(cat['traits'], key=lambda t: 0 if t['id'] == 'furnishings' else 1)
     for tr in order:
-        calls = [dict(locus=l['id'], **call_locus(l, bcf, bam, omia)) for l in tr['loci']]
-        # a locus whose catalogue-reference call and reads disagree makes the whole trait not determined (the trait's
-        # other sites alone would otherwise give a definite answer)
-        res = None if any(c.get('source') == CONFLICT_SRC for c in calls) else interpret(tr, calls, ctx)
-        entry = {'id': tr['id'], 'name': tr['name'], 'group': tr['group'], 'gene': tr['gene'],
-                 'description': tr.get('description', ''), 'loci': calls}
-        if res:
-            g, txt, conf = res
-            entry.update({'genotype': g, 'result': txt, 'confidence': conf, 'status': 'called'})
-            if tr['id'] == 'furnishings': ctx['furnished'] = g.count('F') >= 1
-        else:
-            entry.update({'genotype': None, 'result': 'Not resolvable at this sequencing depth', 'confidence': 'none', 'status': 'no_call'})
-        traits_out.append(entry)
+        traits_out.append(trait_entry(tr, bcf, bam, omia, ctx))
     out = {'traits': traits_out, 'method': cat.get('method', ''), 'catalog_version': cat.get('version', '')}
     json.dump(out, open(out_path, 'w'), indent=2)
     print('traits: ' + '; '.join(f"{t['name']}: {t['genotype']} -> {t['result']} [{t['confidence']}]" for t in traits_out))
