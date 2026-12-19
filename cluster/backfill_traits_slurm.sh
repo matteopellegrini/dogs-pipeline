@@ -23,6 +23,9 @@ while IFS=$'\t' read -r pk barcode pub work; do
   if envs/genomics/bin/python3 analysis/traits/trait_stage.py reference_json/trait_catalog.json "$pub/traits_result.json.tmp" \
        $([[ -n "$bcf" ]] && echo --bcf "$bcf") --bam "$bam" --sex "$sex" > /dev/null 2>&1; then
     mv "$pub/traits_result.json.tmp" "$pub/traits_result.json"; ok=$((ok+1))
+    # keep the eye colour card (traits_result.json -> eye_colour) in step with the new trait calls
+    [[ -s "$pub/coat_color.json" ]] && envs/genomics/bin/python3 -I analysis/traits/eye_colour.py "$pub/coat_color.json" "$pub/traits_result.json" > /dev/null 2>&1 \
+      || echo "EYE-FAIL $pk"
   else rm -f "$pub/traits_result.json.tmp"; echo "TRAITS-FAIL $pk"; fail=$((fail+1)); fi
 done < <(sed -n "${start},${end}p" "$LIST")
 echo "TRAITS-BACKFILL-DONE task=$SLURM_ARRAY_TASK_ID ok=$ok fail=$fail skip=$skip"

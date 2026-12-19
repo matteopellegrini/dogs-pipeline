@@ -5295,6 +5295,12 @@ if [[ -s "$REF_JSON/trait_catalog.json" && ( -s "$IMPUTED_BCF" || -s "$TRAIT_BAM
         $( [[ -s "$IMPUTED_BCF" ]] && echo --bcf "$IMPUTED_BCF" ) $( [[ -s "$TRAIT_BAM" ]] && echo --bam "$TRAIT_BAM" ) $( [[ -s "$PUB/omia_result.json" ]] && echo --omia "$PUB/omia_result.json" ) \
         $( [[ -n "${CATREF_CALLS:-}" && -s "${CATREF_CALLS:-}" ]] && echo --catref "$CATREF_CALLS" ) \
       || log "  WARNING: trait stage failed — traits_result.json not written"
+    # Eye colour card: combines the coat calls (B, D, merle, piebald) with the cocoa, albinism and
+    # ALX4 trait cards into traits_result.json -> eye_colour (no genotyping; coat_color.json is final here).
+    if [[ -s "$PUB/traits_result.json" && -s "$PUB/coat_color.json" ]]; then
+        "$DATA_PYTHON" "$D/analysis/traits/eye_colour.py" "$PUB/coat_color.json" "$PUB/traits_result.json" >> "$LOG" 2>&1 \
+          || log "  WARNING: eye colour not added to traits_result.json"
+    fi
 else log "  trait catalogue or inputs missing — traits skipped"; fi
 fi # end stage 13b
 
