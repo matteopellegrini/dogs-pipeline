@@ -55,7 +55,11 @@ def n_alt(t):
     """variant copies for a single-locus trait card, or None when not called"""
     if not t or t.get('status') != 'called' or not t.get('loci'):
         return None
-    return t['loci'][0].get('n_alt')
+    l = t['loci'][0]
+    # partial CNV call (cnv1218 engine): at least one copy seen, the second unresolved -> count as one
+    if l.get('n_alt') is None and l.get('n_alt_possible') == [1, 2]:
+        return 1
+    return l.get('n_alt')
 
 
 def predict(coat, tr):
