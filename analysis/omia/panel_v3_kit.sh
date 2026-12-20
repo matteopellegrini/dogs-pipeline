@@ -31,6 +31,14 @@ mkdir -p "$K"
 } | gzip > "$K/reads.tsv.gz.tmp"
 mv "$K/reads.tsv.gz.tmp" "$K/reads.tsv.gz"
 
+# Oral-bacteria reads pile onto a few catalogue sites (bacterial_sites.tsv; all carry the REF base): re-count those
+# sites without them. On by default since 2026-12-19 (A/B on 51 kits: no existing call changed; BACTERIAL_FILTER=0 disables).
+if [[ "${BACTERIAL_FILTER:-1}" == 1 && -s "$M/bacterial_sites.tsv" ]]; then
+  "$PY" "$ROOT/analysis/omia/bacterial_read_filter.py" "$M/bacterial_sites.tsv" "$BAM" "$FASTA" \
+        "$M/v3_small.alleles.tsv.gz" "$K" \
+    || echo "panel_v3_kit: bacterial-read filter failed for $SAMPLE; reads.tsv.gz left unfiltered" >&2
+fi
+
 { printf 'CHROM\tPOS\tREF\tALT\t%s\n' "$SAMPLE"
   if [[ -s "$IMP" ]]; then
     bcftools view -T "$M/d10k_match.pos" "$IMP" -Ou | bcftools query -f '%CHROM\t%POS\t%REF\t%ALT[\t%GT:%GP]\n'
