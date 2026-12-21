@@ -60,13 +60,17 @@ if (( ${#holds[@]} > 0 )); then
 import json, sys
 j = json.load(open(sys.argv[1]))
 mf = j.get('dog_mapped_fraction')
-body = f"""Sample {j['sample']} failed sequencing QC and was NOT published.
-
-Verdict: {j['verdict']}
-Mean depth: {j['mean_depth_x']}x (threshold {j['threshold_x']}x)
-Duplication: {j['duplication_pct']:.1f}%
-Read length: {j['read_length_raw_bp']:.0f} bp raw -> {j['read_length_trimmed_bp']:.0f} bp after trimming
-Reads after QC: {j['total_reads']:,}""" + (f"\nDog-mapped fraction: {100*mf:.0f}%" if mf is not None else "") + f"""
+lines = [f"Sample {j['sample']} failed sequencing QC and was NOT published.", '', f"Verdict: {j['verdict']}"]
+if 'mean_depth_x' in j:  # depth hold
+    lines += [f"Mean depth: {j['mean_depth_x']}x (threshold {j['threshold_x']}x)",
+              f"Duplication: {j['duplication_pct']:.1f}%",
+              f"Read length: {j['read_length_raw_bp']:.0f} bp raw -> {j['read_length_trimmed_bp']:.0f} bp after trimming",
+              f"Reads after QC: {j['total_reads']:,}"]
+    if mf is not None:
+        lines.append(f"Dog-mapped fraction: {100*mf:.0f}%")
+if 'converted_fraction' in j:  # converted-read hold
+    lines.append(f"Converted (bisulfite) read pairs: {100*j['converted_fraction']:.1f}%")
+body = '\n'.join(lines) + f"""
 
 Recommendation: {j['recommendation']}
 
@@ -74,7 +78,7 @@ The report is held on the cluster. To publish anyway:
   cd $D/dogs-app && node scripts/publish-results.mjs {j['barcode']} <results-dir>
 """
 print(json.dumps({'to': sys.argv[2],
-                  'subject': f"QC hold: {j['sample']} — {j['verdict']} ({j['mean_depth_x']}x)",
+                  'subject': f"QC hold: {j['sample']} — {j['verdict']}" + (f" ({j['mean_depth_x']}x)" if 'mean_depth_x' in j else ''),
                   'text': body}))
 PYEOF
 )" || { echo "  (QC email compose failed for $hd)"; continue; }
@@ -105,6 +109,8 @@ for m in "${markers[@]}"; do
   dir="$(dirname "$m")"
   barcode="$(tr -d '[:space:]' < "$m")"
   [[ -n "$barcode" ]] || { echo "  SKIP $dir — empty marker"; continue; }
+  # Operator veto (e.g. a report taken down because it came from the wrong library).
+  [[ -e "$dir/.do-not-publish" ]] && { echo "  SKIP $dir — .do-not-publish: $(cut -f2 "$dir/.do-not-publish" | head -1)"; continue; }
   printf '  %-16s ' "$barcode"
   if ( cd "$APP" && node scripts/publish-results.mjs "$barcode" "$dir" $DRY >/dev/null 2>&1 ); then
     echo "published"

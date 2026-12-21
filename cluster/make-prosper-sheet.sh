@@ -19,6 +19,7 @@
 set -euo pipefail
 
 P=/u/project/pellegrini_archive/data/ProsperKits
+P2=/u/project/pellegrini_archive/data/prosperkits/raw   # later deliveries (DW / WGS-PL / TBS-PL)
 D=/u/project/pellegrini/$USER/dogs
 SHEET=$D/sample_sheet.prosper.tsv
 FQ=$D/fastq_prosper
@@ -42,8 +43,19 @@ while read -r kit r1file; do
   s="pk-${kit}"
   dir="$FQ/$s"
   [[ -d "$dir" ]] && continue              # manifest can list a kit twice
-  # every R1 for this kit, any naming generation, plus its R2 twin
-  mapfile -t r1s < <(ls "$P/${base}"*_R1*.fastq.gz "$P/${base}"*_R1.fastq.gz 2>/dev/null | sort -u)
+  # Every R1 of this kit's GENOME delivery, any naming generation, plus its R2 twin.
+  # The old lab also delivered bisulfite libraries under the same kit number
+  # (TBS-PL..--DT<kit>, and some DT<kit>); 32 of those were once genotyped as WGS
+  # (damage scan 2026-12-20). So: never TBS-*, and prefer DW<kit> / WGS-PL..--DW<kit>
+  # over DT<kit> when both exist. Stage 1's conversion check still refuses a DT
+  # file that turns out to be bisulfite. Same file in both archive dirs = one copy.
+  r1s=()
+  for pat in "DW${kit}" "WGS-PL*--DW${kit}" "DT${kit}"; do
+    mapfile -t r1s < <(ls "$P"/${pat}_R1*.fastq.gz "$P"/${pat}[-_]*_R1*.fastq.gz \
+                         "$P2"/${pat}_R1*.fastq.gz "$P2"/${pat}[-_]*_R1*.fastq.gz 2>/dev/null \
+                       | grep -v '/TBS-' | awk -F/ '!seen[$NF]++' | sort)
+    (( ${#r1s[@]} )) && break
+  done
   if (( ${#r1s[@]} == 0 )); then skipped=$((skipped+1)); continue; fi
   ok=1
   for r1 in "${r1s[@]}"; do

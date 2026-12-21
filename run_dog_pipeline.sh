@@ -457,6 +457,20 @@ log "R2 files: $(echo $R2_FILES | tr ' ' '\n' | wc -l)"
 cat $R1_FILES > "$OUT/merged_R1.fastq.gz"
 cat $R2_FILES > "$OUT/merged_R2.fastq.gz"
 log "Merged: R1=$(ls -lh $OUT/merged_R1.fastq.gz | awk '{print $5}'), R2=$(ls -lh $OUT/merged_R2.fastq.gz | awk '{print $5}')"
+
+# Conversion guard (2026-12-20). The old lab delivered bisulfite / targeted-bisulfite
+# libraries (DT..., TBS-PL...) alongside the genome ones under the same kit number;
+# 32 of them were genotyped as WGS and one reached a customer report. Sample 200k
+# pairs: a converted library has C-poor reads whose mates are G-poor. Refuse outright
+# when the library is converted; stage 17 holds publishing when a smaller share is.
+# Override (deliberate methylation work only): ALLOW_CONVERTED=1.
+python3 "$D/analysis/qc/conversion_check.py" "$OUT/merged_R1.fastq.gz" "$OUT/merged_R2.fastq.gz" \
+    "$OUT/conversion_check.json" 2>&1 | tee -a "$LOG" || log "WARNING: conversion check did not run"
+CONV_VERDICT=$(python3 -c "import json;print(json.load(open('$OUT/conversion_check.json'))['verdict'])" 2>/dev/null || echo unknown)
+if [[ "$CONV_VERDICT" == converted && "${ALLOW_CONVERTED:-0}" != 1 ]]; then
+    rm -f "$OUT/merged_R1.fastq.gz" "$OUT/merged_R2.fastq.gz"
+    die "Bisulfite/enzymatic-converted library (see $OUT/conversion_check.json) — this is not a genome library. Check the kit's deliveries for a DW/WGS file and point the sample sheet at it."
+fi
 fi # end stage 1
 
 if (( FROM_STAGE <= 2 && TO_STAGE >= 2 )); then
@@ -5784,7 +5798,24 @@ QC_HOLD=0
 if [[ -n "$QC_DEPTH" ]] && python3 -c "exit(0 if float('$QC_DEPTH') < float('$QC_PUBLISH_MIN') else 1)"; then
     QC_HOLD=1
 fi
-if (( QC_HOLD )); then
+# Converted-read hold (see stage 1). Missing check file (older runs) = no hold.
+CONV_VERDICT=$(python3 -c "import json;print(json.load(open('$OUT/conversion_check.json'))['verdict'])" 2>/dev/null || echo "")
+if [[ "$CONV_VERDICT" == converted || "$CONV_VERDICT" == contaminated ]]; then
+    log "  QC HOLD: bisulfite-converted reads in the library ($CONV_VERDICT) — NOT queued for publish"
+    OUT="$OUT" PUB="$PUB" SAMPLE="$DOG_NAME" python3 - <<'CONVEOF' || true
+import json, os
+out, pub, sample = os.environ['OUT'], os.environ['PUB'], os.environ['SAMPLE']
+c = json.load(open(f'{out}/conversion_check.json'))
+hold = {'sample': sample, 'barcode': sample.upper(), 'verdict': 'CONVERTED READS',
+        'converted_fraction': c.get('converted_fraction'), 'conversion_check': c,
+        'recommendation': ('Part or all of this library is bisulfite/enzymatic-converted DNA, so genotypes are '
+                           'unreliable. Find the kit\'s genome (DW/WGS) delivery and rerun from it, or ask the lab.')}
+json.dump(hold, open(f'{pub}/.qc-hold.json', 'w'), indent=1)
+with open(f'{pub}/.qc-hold', 'w') as f:
+    f.write(f"{sample}\tconverted_fraction={c.get('converted_fraction')}\tCONVERTED READS\n")
+CONVEOF
+    rm -f "$PUB/.pending-publish"
+elif (( QC_HOLD )); then
     log "  QC HOLD: mean depth ${QC_DEPTH}x < ${QC_PUBLISH_MIN}x — NOT queued for publish (operator review)"
     # Triage for the operator's lab conversation: plain low depth means a
     # top-up run of the same library fixes it; high duplication or heavy
