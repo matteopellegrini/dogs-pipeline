@@ -1621,6 +1621,25 @@ LIGATED_DIR="$OUT/glimpse2/ligated"
 IMPUTED_BCF="$OUT/glimpse2/${DOG_LOWER}_imputed_dog10k.bcf"
 mkdir -p "$GENO_DIR" "$LIGATED_DIR"
 
+# Resume safety (2026-12-20): chunk outputs are only reusable if they came from
+# THIS alignment and THIS panel. Seven DW kits were rerun from stage 1 into a
+# scratch dir that still held 644/813 chunks imputed from their bisulfite (DT)
+# BAM; the SKIP below reused them and the reports came out ~55% village dog +
+# wolf (imputed calls contradicted 16-18% of the kit's own reads). The stamp
+# records the BAM (size + mtime, following symlinks) and the panel; any
+# mismatch, or chunks with no stamp at all, clears genotyped + ligated output.
+_fstat() { stat -L -c '%s %Y' "$1" 2>/dev/null || stat -L -f '%z %m' "$1"; }
+GLIMPSE_STAMP="$GENO_DIR/.inputs"
+_want_stamp="bam=$(_fstat "$OUT/markdup.bam") panel=$DOG10K_PANEL $(_fstat "$DOG10K_PANEL") chunks=$CHUNKS_DIR"
+if [[ "$(cat "$GLIMPSE_STAMP" 2>/dev/null)" != "$_want_stamp" ]]; then
+  _stale=$(ls "$GENO_DIR"/*_chunk*.bcf 2>/dev/null | wc -l)
+  if (( _stale > 0 )); then
+    log "  Clearing $_stale GLIMPSE2 chunks made from a different BAM or panel (stale resume)"
+  fi
+  rm -f "$GENO_DIR"/*_chunk*.bcf* "$LIGATED_DIR"/*.bcf* "$IMPUTED_BCF" "$IMPUTED_BCF".csi
+  printf '%s\n' "$_want_stamp" > "$GLIMPSE_STAMP"
+fi
+
 estimate_chunk() {
   local chr="$1" id="$2" ireg="$3" oreg="$4"
   local outfile="$GENO_DIR/${chr}_chunk${id}.bcf"
