@@ -1646,7 +1646,7 @@ _fstat() { stat -L -c '%s %Y' "$1" 2>/dev/null || stat -L -f '%z %m' "$1"; }
 GLIMPSE_STAMP="$GENO_DIR/.inputs"
 _want_stamp="bam=$(_fstat "$OUT/markdup.bam") panel=$DOG10K_PANEL $(_fstat "$DOG10K_PANEL") chunks=$CHUNKS_DIR"
 if [[ "$(cat "$GLIMPSE_STAMP" 2>/dev/null)" != "$_want_stamp" ]]; then
-  _stale=$(ls "$GENO_DIR"/*_chunk*.bcf 2>/dev/null | wc -l)
+  _stale=$(find "$GENO_DIR" -maxdepth 1 -name '*_chunk*.bcf' 2>/dev/null | wc -l | tr -d ' ')
   if (( _stale > 0 )); then
     log "  Clearing $_stale GLIMPSE2 chunks made from a different BAM or panel (stale resume)"
   fi
