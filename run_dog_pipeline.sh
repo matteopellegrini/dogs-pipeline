@@ -1781,6 +1781,19 @@ if [[ -s "$ADDED_SITES" && -s "$ADDED_WINDOWS" ]]; then
 fi
 TOTAL=$($MM_GLIMPSE bcftools stats "$IMPUTED_BCF" 2>/dev/null | grep "^SN.*number of records" | awk '{print $NF}')
 log "Imputed BCF: $TOTAL variants → $IMPUTED_BCF"
+# Genotype-coverage QC: panel SNPs with a usable read, imputation confidence and
+# read-vs-call disagreement. Mean depth counts reads, not information (19-bp
+# fragment libraries and bacteria-heavy swabs report "0.1x" with almost no
+# genotype data), so the stage-17 publish gate uses this instead. Also published
+# for the report's QC card.
+mkdir -p "$PUB"
+if python3 "$D/analysis/qc/genotype_qc.py" "$OUT/markdup.bam" "$IMPUTED_BCF" "$OUT/genotype_qc.json" \
+     "$D/reference_panel/breed_sites.pos" "$FASTA" 2>&1 | while read -r l; do log "  $l"; done \
+   && [[ -s "$OUT/genotype_qc.json" ]]; then
+  cp "$OUT/genotype_qc.json" "$PUB/genotype_qc.json"
+else
+  log "  WARN genotype QC failed — the publish gate falls back to mean depth"
+fi
 fi # end stage 7
 
 if (( FROM_STAGE <= 8 && TO_STAGE >= 8 )); then
@@ -5795,7 +5808,30 @@ log "=== Stage 17: Publish results ==="
 QC_PUBLISH_MIN="${QC_PUBLISH_MIN:-1.0}"
 QC_DEPTH=$(python3 -c "import json;print(json.load(open('$PUB/qc_result.json'))['genome_mean_depth'])" 2>/dev/null || echo "")
 QC_HOLD=0
-if [[ -n "$QC_DEPTH" ]] && python3 -c "exit(0 if float('$QC_DEPTH') < float('$QC_PUBLISH_MIN') else 1)"; then
+# Genotype-coverage gate (stage 7 genotype_qc.json). The tier is recomputed here
+# so threshold changes (GQ_* env) apply without rerunning stage 7. FAIL always
+# holds; LIMITED holds unless QC_LIMITED_ACTION=publish. Mean depth is only the
+# fallback for runs that predate genotype QC.
+QC_LIMITED_ACTION="${QC_LIMITED_ACTION:-publish}"
+GQ_JSON="$PUB/genotype_qc.json"; [[ -s "$GQ_JSON" ]] || GQ_JSON="$OUT/genotype_qc.json"
+GQ_TIER=""
+if [[ -s "$GQ_JSON" ]]; then
+    GQ_TIER=$(GQ_JSON="$GQ_JSON" GQ_DIR="$D/analysis/qc" python3 - <<'GQEOF' 2>/dev/null || echo ""
+import json, os, sys
+sys.path.insert(0, os.environ['GQ_DIR'])
+import genotype_qc as g
+p = os.environ['GQ_JSON']; r = json.load(open(p))
+t = g.thresholds(); r['tier'], r['reasons'] = g.tier(r, t); r['thresholds'] = t
+json.dump(r, open(p, 'w'), indent=1)
+print(r['tier'])
+GQEOF
+)
+fi
+if [[ -n "$GQ_TIER" ]]; then
+    log "  Genotype QC: $GQ_TIER"
+    [[ "$GQ_TIER" == FAIL ]] && QC_HOLD=1
+    [[ "$GQ_TIER" == LIMITED && "$QC_LIMITED_ACTION" != publish ]] && QC_HOLD=1
+elif [[ -n "$QC_DEPTH" ]] && python3 -c "exit(0 if float('$QC_DEPTH') < float('$QC_PUBLISH_MIN') else 1)"; then
     QC_HOLD=1
 fi
 # Converted-read hold (see stage 1). Missing check file (older runs) = no hold.
@@ -5816,12 +5852,16 @@ with open(f'{pub}/.qc-hold', 'w') as f:
 CONVEOF
     rm -f "$PUB/.pending-publish"
 elif (( QC_HOLD )); then
-    log "  QC HOLD: mean depth ${QC_DEPTH}x < ${QC_PUBLISH_MIN}x — NOT queued for publish (operator review)"
+    if [[ -n "$GQ_TIER" ]]; then
+        log "  QC HOLD: genotype coverage $GQ_TIER — NOT queued for publish (operator review)"
+    else
+        log "  QC HOLD: mean depth ${QC_DEPTH}x < ${QC_PUBLISH_MIN}x — NOT queued for publish (operator review)"
+    fi
     # Triage for the operator's lab conversation: plain low depth means a
     # top-up run of the same library fixes it; high duplication or heavy
     # adapter trimming (short fragments) means the library itself is the
     # problem and resequencing deeper won't help.
-    PUB="$PUB" OUT="$OUT" SAMPLE="$DOG_NAME" QC_MIN="$QC_PUBLISH_MIN" PYTHONIOENCODING=utf-8 python3 - <<'QCEOF' || true
+    PUB="$PUB" OUT="$OUT" SAMPLE="$DOG_NAME" QC_MIN="$QC_PUBLISH_MIN" GQ_JSON="$GQ_JSON" PYTHONIOENCODING=utf-8 python3 - <<'QCEOF' || true
 import json, os, math
 pub, out, sample = os.environ['PUB'], os.environ['OUT'], os.environ['SAMPLE']
 thr = float(os.environ['QC_MIN'])
@@ -5833,6 +5873,9 @@ rl_trim = float(q.get('read_length_after_trimming_bp') or rl_raw)
 reads = float(q.get('total_reads_after_qc') or 0)
 mapped = float(q.get('reads_mapped') or 0)
 mapfrac = mapped / reads if reads else None
+gq = None
+try: gq = json.load(open(os.environ.get('GQ_JSON', '')))
+except Exception: pass
 problems = []
 if dup > 30:
     problems.append(f'HIGH DUPLICATION ({dup:.0f}%) — low library complexity; deeper sequencing of this library gives diminishing returns. Recommend a new library (or new swab).')
@@ -5843,10 +5886,23 @@ if mapfrac is not None and mapfrac < 0.6:
 if problems:
     verdict = 'LIBRARY PROBLEM'
     recommendation = ' '.join(problems)
-elif depth <= 0.05:
+elif gq and gq.get('tier') == 'FAIL' and gq.get('mismatch_pct', 0) > gq['thresholds']['max_mismatch_pct']:
+    verdict = 'READS CONTRADICT GENOTYPES'
+    recommendation = ('; '.join(gq.get('reasons', [])) + '. Check for converted DNA, contamination or a sample mix-up '
+                      'before any top-up.')
+elif (gq and gq.get('sites_covered', 0) < 0.2 * gq['thresholds']['limited_sites']) or (not gq and depth <= 0.05):
     verdict = 'NO USABLE DATA'
-    recommendation = (f'Essentially no dog genome coverage ({depth}x) despite normal-looking library metrics — '
-                      'wrong sample type or failed run. Investigate before asking for a top-up.')
+    recommendation = ('Essentially no dog genotype data (' + (f"{gq['sites_covered']:,} panel SNPs covered" if gq else f'{depth}x')
+                      + ') despite normal-looking library metrics — wrong sample type, failed extraction or failed run. '
+                      'Investigate before asking for a top-up; a new swab is the likely fix.')
+elif gq:
+    N, s_cov, target = gq['total_sites'], max(gq['sites_covered'], 1), gq['thresholds']['pass_sites']
+    lam = -math.log(1 - min(s_cov, N - 1) / N); lam_t = -math.log(1 - min(target, N - 1) / N)
+    factor = max(2, math.ceil(lam_t / lam))
+    verdict = 'UNDER-SEQUENCED'
+    recommendation = (f"{gq['sites_covered']:,} panel SNPs covered; a full report needs {target:,}. Library metrics look healthy "
+                      f'(dup {dup:.0f}%, read length {rl_trim:.0f}bp' + (f', {100*mapfrac:.0f}% dog reads' if mapfrac is not None else '')
+                      + f'). Ask the lab for a top-up run of the SAME library: roughly {factor}x the current reads.')
 else:
     factor = math.ceil(thr / depth)
     verdict = 'UNDER-SEQUENCED'
@@ -5856,10 +5912,10 @@ else:
 hold = {'sample': sample, 'barcode': sample.upper(), 'mean_depth_x': depth, 'threshold_x': thr,
         'duplication_pct': dup, 'read_length_raw_bp': rl_raw, 'read_length_trimmed_bp': rl_trim,
         'total_reads': int(reads), 'dog_mapped_fraction': round(mapfrac, 3) if mapfrac is not None else None,
-        'verdict': verdict, 'recommendation': recommendation}
+        'verdict': verdict, 'recommendation': recommendation, 'genotype_qc': gq}
 json.dump(hold, open(f'{pub}/.qc-hold.json', 'w'), indent=1)
 with open(f'{pub}/.qc-hold', 'w') as f:
-    f.write(f"{sample}\tdepth={depth}\t{verdict}\n")
+    f.write(f"{sample}\tdepth={depth}\tsites={gq.get('sites_covered') if gq else 'NA'}\t{verdict}\n")
 print(f'QC triage: {verdict} — {recommendation[:120]}')
 QCEOF
     rm -f "$PUB/.pending-publish"
