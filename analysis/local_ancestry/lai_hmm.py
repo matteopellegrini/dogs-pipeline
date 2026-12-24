@@ -198,10 +198,53 @@ def paint(gamma, cands, chroms, pos, conf_min=0.5):
     return segs
 
 
+# ---- Village cap (2026-12-24) ------------------------------------------------------------------
+# The HMM lets stretches that fit no single candidate breed fall into the village-dog columns (their
+# frequencies look like an "average dog"), so the pooled village share can triple over the global
+# estimate (Charles K90922260072: 12% global -> 39% painted). Display rule: the pooled village share
+# never exceeds the global (lasso/NNLS) village share; the excess goes back to the dog's breeds in
+# proportion to their painted shares. The painting itself is unchanged.
+def is_village(code):
+    return code.startswith('VILLAGE_') or code == 'MIXED_OTHER'
+
+def village_cap_info(breed, tol=0.005):
+    """Return the scale factors, or None when the cap does not bite."""
+    if breed.get('village_cap'): return None                       # already applied
+    comp = breed.get('breed_composition') or []
+    glob = breed.get('breed_composition_global') or []
+    hv = sum(e['proportion'] for e in comp if e.get('breed_name') == POOLED_GROUP)
+    gv = sum(e['proportion'] for e in glob if is_village(e.get('breed', '')))
+    others = sum(e['proportion'] for e in comp if e.get('breed_name') != POOLED_GROUP)
+    if hv <= gv + tol or others <= 0: return None
+    return {'hmm_village': round(hv, 4), 'global_village': round(gv, 4),
+            'f_village': gv / hv, 'f_breeds': (others + hv - gv) / others}
+
+def apply_village_cap(breed, info):
+    """Scale breed_composition in place (raw HMM composition kept as breed_composition_hmm)."""
+    breed.setdefault('breed_composition_hmm', json.loads(json.dumps(breed['breed_composition'])))
+    for e in breed['breed_composition']:
+        f = info['f_village'] if e.get('breed_name') == POOLED_GROUP else info['f_breeds']
+        e['proportion'] = round(e['proportion'] * f, 6)
+        for c in e.get('components', []): c['proportion'] = round(c['proportion'] * f, 6)
+    breed['breed_composition'].sort(key=lambda e: -e['proportion'])
+    breed['village_cap'] = {'hmm_village': info['hmm_village'], 'global_village': info['global_village'],
+                            'rule': 'pooled village share capped at the global estimate; excess returned to '
+                                    'the breeds in proportion to their painted shares (2026-12-24)'}
+
+def apply_village_cap_lai(lai, info):
+    """Same scaling on the painting's genome-wide proportions so its legend matches the breed chart."""
+    if lai.get('village_cap'): return
+    lai.setdefault('proportions_hmm', dict(lai['proportions']))
+    lai['proportions'] = {c: round(p * (info['f_village'] if is_village(c) else info['f_breeds']), 4)
+                          for c, p in lai['proportions'].items()}
+    lai['village_cap'] = {'hmm_village': info['hmm_village'], 'global_village': info['global_village']}
+
+
 def rewrite_breed_result(path, breed, props, pretty, group, gen, n_conf_frac):
     """HMM proportions become breed_composition; lasso kept as breed_composition_global."""
     if 'breed_composition_global' not in breed:
         breed['breed_composition_global'] = breed['breed_composition']
+    breed.pop('village_cap', None); breed.pop('breed_composition_hmm', None)   # fresh HMM run: re-cap below
     grouped = {}
     for code, p in props.items():
         d = display_group(code, group, pretty)
@@ -263,9 +306,14 @@ def main():
            'proportions': props, 'confident_fraction': round(conf_frac, 3),
            'chromosomes': {c: {'start': v[0], 'end': v[1]} for c, v in chrom_span.items()},
            'n_segments': len(segs), 'segments': segs}
-    json.dump(res, open(out + '.lai.json', 'w'))
     if '--write-breed-result' in args:
         rewrite_breed_result(bj, breed, props, pretty, group, gen, conf_frac)
+        info = village_cap_info(breed)
+        if info and '--no-village-cap' not in args:
+            apply_village_cap(breed, info); apply_village_cap_lai(res, info)
+            json.dump(breed, open(bj, 'w'), indent=2)
+            print(f'{out}: village cap {info["hmm_village"]:.3f} -> {info["global_village"]:.3f}')
+    json.dump(res, open(out + '.lai.json', 'w'))
     print(f'{out}: K={len(cands)} gen={gen} sites={res["sites_used"]} segments={len(segs)} confident={100*conf_frac:.0f}%; ' +
           ', '.join(f'{b} {v:.3f} (prior {keep[b]:.3f})' for b, v in sorted(props.items(), key=lambda kv: -kv[1])))
 
